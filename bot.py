@@ -160,6 +160,8 @@ def command_list() -> list[dict]:
     result = []
     for cmd in tree.get_commands():
         subs = [f"{c.name}：{c.description}" for c in getattr(cmd, "commands", [])]
+        for param in getattr(cmd, "parameters", []):  # 有選項的參數（例如 /歡迎 的「動作」）
+            subs += [f"{param.display_name}：{choice.name}" for choice in param.choices]
         result.append({"name": cmd.name, "description": cmd.description, "subcommands": subs})
     return result
 
@@ -271,75 +273,118 @@ class WelcomeMessageModal(discord.ui.Modal, title="設定歡迎詞"):
         )
 
 
-welcome_group = app_commands.Group(
-    name="歡迎",
-    description="新成員加入時的歡迎詞設定（限管理員）",
-    guild_only=True,
-    default_permissions=discord.Permissions(administrator=True),
-)
+HOW_TO_SET = "請先使用 `/歡迎` → 選「設定歡迎詞」。"
 
 
-@welcome_group.command(name="設定", description="設定歡迎頻道與歡迎詞（會開啟輸入視窗，可換行）")
-@app_commands.describe(頻道="要發送歡迎詞的頻道")
+def welcome_status_text(guild: discord.Guild) -> str:
+    cfg = settings.get_welcome(guild.id) or {}
+    channel = guild.get_channel(cfg.get("channel_id") or 0)
+    return (f"狀態：{'啟用 ✅' if cfg.get('enabled') else '停用 ⛔'}\n"
+            f"頻道：{channel.mention if channel else '（尚未設定）'}")
+
+
+class WelcomeChannelView(discord.ui.View):
+    """「設定歡迎詞」：先用選單選頻道，選好後跳出歡迎詞輸入視窗。"""
+
+    def __init__(self, guild: discord.Guild):
+        super().__init__(timeout=300)
+        current = guild.get_channel((settings.get_welcome(guild.id) or {}).get("channel_id") or 0)
+        self.select = discord.ui.ChannelSelect(
+            channel_types=[discord.ChannelType.text],
+            placeholder="選擇要發送歡迎詞的頻道",
+            default_values=[current] if current else [],
+        )
+        self.select.callback = self.on_select
+        self.add_item(self.select)
+
+    async def on_select(self, interaction: discord.Interaction):
+        channel = interaction.guild.get_channel(self.select.values[0].id)
+        if not isinstance(channel, discord.TextChannel):
+            await interaction.response.send_message("請選擇文字頻道。", ephemeral=True)
+            return
+        perms = channel.permissions_for(interaction.guild.me)
+        if not (perms.view_channel and perms.send_messages):
+            await interaction.response.send_message(
+                f"Bot 在 {channel.mention} 沒有「檢視頻道」或「傳送訊息」權限，請先調整頻道權限，或選別的頻道。",
+                ephemeral=True)
+            return
+        current = (settings.get_welcome(interaction.guild_id) or {}).get("message", settings.DEFAULT_WELCOME)
+        await interaction.response.send_modal(WelcomeMessageModal(channel, current))
+
+
+class WelcomeToggleView(discord.ui.View):
+    """「開啟／關閉」：用按鈕切換。"""
+
+    def __init__(self, enabled: bool):
+        super().__init__(timeout=300)
+        self.on_button.disabled = enabled
+        self.off_button.disabled = not enabled
+
+    async def apply(self, interaction: discord.Interaction, enabled: bool):
+        cfg = settings.get_welcome(interaction.guild_id)
+        if enabled and not (cfg and interaction.guild.get_channel(cfg.get("channel_id") or 0)):
+            await interaction.response.send_message(f"尚未設定歡迎頻道。{HOW_TO_SET}", ephemeral=True)
+            return
+        if cfg:
+            settings.set_welcome(interaction.guild_id, enabled=enabled)
+        log.info("%s 將歡迎詞設為%s", interaction.user, "啟用" if enabled else "停用")
+        await interaction.response.edit_message(
+            content=f"歡迎詞已{'啟用 ✅' if enabled else '停用 ⛔'}。\n\n{welcome_status_text(interaction.guild)}",
+            view=WelcomeToggleView(enabled))
+
+    @discord.ui.button(label="啟用", style=discord.ButtonStyle.success, emoji="✅")
+    async def on_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.apply(interaction, True)
+
+    @discord.ui.button(label="停用", style=discord.ButtonStyle.secondary, emoji="⛔")
+    async def off_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.apply(interaction, False)
+
+
+@tree.command(name="歡迎", description="新成員歡迎詞設定（限管理員）")
+@app_commands.describe(動作="要做什麼")
+@app_commands.choices(動作=[
+    app_commands.Choice(name="設定歡迎詞（選頻道、編輯內容）", value="set"),
+    app_commands.Choice(name="開啟／關閉", value="toggle"),
+    app_commands.Choice(name="查看目前設定", value="show"),
+    app_commands.Choice(name="發送測試（以你自己當作新成員）", value="test"),
+])
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
 @app_commands.checks.has_permissions(administrator=True)
-async def cmd_welcome_set(interaction: discord.Interaction, 頻道: discord.TextChannel):
-    perms = 頻道.permissions_for(interaction.guild.me)
-    if not (perms.view_channel and perms.send_messages):
+async def cmd_welcome(interaction: discord.Interaction, 動作: app_commands.Choice[str]):
+    guild = interaction.guild
+    cfg = settings.get_welcome(guild.id) or {}
+    channel = guild.get_channel(cfg.get("channel_id") or 0)
+
+    if 動作.value == "set":
         await interaction.response.send_message(
-            f"Bot 在 {頻道.mention} 沒有「檢視頻道」或「傳送訊息」權限，請先調整頻道權限。", ephemeral=True)
-        return
-    current = (settings.get_welcome(interaction.guild_id) or {}).get("message", settings.DEFAULT_WELCOME)
-    await interaction.response.send_modal(WelcomeMessageModal(頻道, current))
+            "**設定歡迎詞**\n① 從下面的選單選擇歡迎頻道　② 在跳出的視窗中編輯歡迎詞（可換行）\n\n" + WELCOME_HELP,
+            view=WelcomeChannelView(guild), ephemeral=True)
 
-
-@welcome_group.command(name="開關", description="啟用或停用歡迎詞")
-@app_commands.describe(啟用="True = 啟用，False = 停用")
-@app_commands.checks.has_permissions(administrator=True)
-async def cmd_welcome_toggle(interaction: discord.Interaction, 啟用: bool):
-    cfg = settings.get_welcome(interaction.guild_id)
-    if 啟用 and not (cfg and cfg.get("channel_id")):
-        await interaction.response.send_message("尚未設定歡迎詞，請先使用 `/歡迎 設定`。", ephemeral=True)
-        return
-    if cfg:
-        settings.set_welcome(interaction.guild_id, enabled=啟用)
-    log.info("%s 將歡迎詞設為%s", interaction.user, "啟用" if 啟用 else "停用")
-    await interaction.response.send_message(f"歡迎詞已{'啟用 ✅' if 啟用 else '停用 ⛔'}。", ephemeral=True)
-
-
-@welcome_group.command(name="查看", description="查看目前的歡迎詞設定")
-@app_commands.checks.has_permissions(administrator=True)
-async def cmd_welcome_show(interaction: discord.Interaction):
-    cfg = settings.get_welcome(interaction.guild_id)
-    if not cfg:
+    elif 動作.value == "toggle":
         await interaction.response.send_message(
-            f"尚未設定歡迎詞，請使用 `/歡迎 設定`。\n\n{WELCOME_HELP}", ephemeral=True)
-        return
-    channel = interaction.guild.get_channel(cfg.get("channel_id") or 0)
-    await interaction.response.send_message(
-        f"狀態：{'啟用 ✅' if cfg.get('enabled') else '停用 ⛔'}\n"
-        f"頻道：{channel.mention if channel else '（頻道已不存在，請重新設定）'}\n"
-        f"歡迎詞：\n```\n{cfg['message']}\n```\n{WELCOME_HELP}",
-        ephemeral=True,
-    )
+            f"**開啟／關閉歡迎詞**\n\n{welcome_status_text(guild)}",
+            view=WelcomeToggleView(bool(cfg.get("enabled"))), ephemeral=True)
 
+    elif 動作.value == "show":
+        if not cfg:
+            await interaction.response.send_message(f"尚未設定歡迎詞。{HOW_TO_SET}\n\n{WELCOME_HELP}", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            f"{welcome_status_text(guild)}\n歡迎詞：\n```\n{cfg.get('message', settings.DEFAULT_WELCOME)}\n```\n{WELCOME_HELP}",
+            ephemeral=True)
 
-@welcome_group.command(name="測試", description="以你自己當作新成員，實際在歡迎頻道發送一次歡迎詞")
-@app_commands.checks.has_permissions(administrator=True)
-async def cmd_welcome_test(interaction: discord.Interaction):
-    cfg = settings.get_welcome(interaction.guild_id)
-    channel = interaction.guild.get_channel(cfg.get("channel_id") or 0) if cfg else None
-    if channel is None:
-        await interaction.response.send_message("尚未設定歡迎頻道，請先使用 `/歡迎 設定`。", ephemeral=True)
-        return
-    try:
-        await send_welcome(interaction.user, channel, cfg["message"])
-    except discord.Forbidden:
-        await interaction.response.send_message(f"Bot 無法在 {channel.mention} 發送訊息（權限不足）。", ephemeral=True)
-        return
-    await interaction.response.send_message(f"已在 {channel.mention} 發送測試歡迎詞。", ephemeral=True)
-
-
-tree.add_command(welcome_group)
+    elif 動作.value == "test":
+        if channel is None:
+            await interaction.response.send_message(f"尚未設定歡迎頻道。{HOW_TO_SET}", ephemeral=True)
+            return
+        try:
+            await send_welcome(interaction.user, channel, cfg.get("message", settings.DEFAULT_WELCOME))
+        except discord.Forbidden:
+            await interaction.response.send_message(f"Bot 無法在 {channel.mention} 發送訊息（權限不足）。", ephemeral=True)
+            return
+        await interaction.response.send_message(f"已在 {channel.mention} 發送測試歡迎詞。", ephemeral=True)
 
 
 @client.event
@@ -351,7 +396,7 @@ async def on_member_join(member: discord.Member):
         return
     channel = member.guild.get_channel(cfg.get("channel_id") or 0)
     if channel is None:
-        log.warning("%s 的歡迎頻道已不存在，請重新使用 /歡迎 設定", member.guild.name)
+        log.warning("%s 的歡迎頻道已不存在，請重新使用 /歡迎 → 設定歡迎詞", member.guild.name)
         return
     try:
         await send_welcome(member, channel, cfg["message"])
