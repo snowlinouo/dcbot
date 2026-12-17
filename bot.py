@@ -5,6 +5,8 @@
   當伺服器成員在文字頻道的訊息上加上指定的表情符號（預設 ➕ :heavy_plus_sign:），
   Bot 會透過 Webhook，用「該成員在伺服器上的頭像與暱稱」把那則訊息的文字內容再發送一次。
 
+  新成員加入伺服器時，在指定頻道發送歡迎詞（用 /歡迎 系列指令設定）。
+
 設定請見同資料夾的 .env（參考 .env.example）。
 """
 
@@ -16,6 +18,9 @@ import re
 import discord
 from discord import app_commands
 from dotenv import load_dotenv
+
+import settings
+from welcome import WELCOME_HELP, send_welcome, render_welcome
 
 load_dotenv()
 
@@ -59,13 +64,21 @@ _webhook_cache: dict[int, discord.Webhook] = {}
 _webhook_locks: dict[int, asyncio.Lock] = {}
 
 
-def emoji_matches(emoji: discord.PartialEmoji) -> bool:
-    if not TARGET_EMOJI:
+def echo_config(guild_id: int) -> tuple[str, set[int]]:
+    """這個伺服器的（觸發表情, 允許頻道）；網頁後台沒設定過就用 .env 的值。"""
+    cfg = settings.get_echo(guild_id)
+    if cfg is None:
+        return TARGET_EMOJI, ALLOWED_CHANNEL_IDS
+    return cfg.get("emoji", ""), set(cfg.get("channel_ids", []))
+
+
+def emoji_matches(emoji: discord.PartialEmoji, target: str) -> bool:
+    if not target:
         return True
     if emoji.is_unicode_emoji():
         # 去掉變體選擇符 (U+FE0F) 再比較，避免 ➕ / ➕️ 之類的差異
-        return emoji.name.replace("️", "") == TARGET_EMOJI.replace("️", "")
-    return TARGET_EMOJI in (emoji.name, str(emoji.id))
+        return emoji.name.replace("\ufe0f", "") == target.replace("\ufe0f", "")
+    return target in (emoji.name, str(emoji.id))
 
 
 def safe_username(name: str) -> str:
@@ -202,6 +215,125 @@ async def cmd_clear_cache(interaction: discord.Interaction):
     )
 
 
+# ─────────────────────────── 新成員歡迎詞 ───────────────────────────
+
+class WelcomeMessageModal(discord.ui.Modal, title="設定歡迎詞"):
+    def __init__(self, channel: discord.TextChannel, current: str):
+        super().__init__()
+        self.channel = channel
+        self.message = discord.ui.TextInput(
+            label="歡迎詞（{user} {name} {server} {count}）",
+            style=discord.TextStyle.paragraph,
+            default=current,
+            max_length=settings.WELCOME_MAX_LENGTH,
+        )
+        self.add_item(self.message)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        settings.set_welcome(interaction.guild_id, channel_id=self.channel.id,
+                             message=self.message.value, enabled=True)
+        log.info("%s 設定了歡迎詞（#%s）", interaction.user, self.channel.name)
+
+        preview = render_welcome(self.message.value, interaction.user)
+        await interaction.response.send_message(
+            f"✅ 已啟用歡迎詞，新成員加入時會發送到 {self.channel.mention}。\n"
+            f"**預覽：**\n{preview}",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+welcome_group = app_commands.Group(
+    name="歡迎",
+    description="新成員加入時的歡迎詞設定（限管理員）",
+    guild_only=True,
+    default_permissions=discord.Permissions(administrator=True),
+)
+
+
+@welcome_group.command(name="設定", description="設定歡迎頻道與歡迎詞（會開啟輸入視窗，可換行）")
+@app_commands.describe(頻道="要發送歡迎詞的頻道")
+@app_commands.checks.has_permissions(administrator=True)
+async def cmd_welcome_set(interaction: discord.Interaction, 頻道: discord.TextChannel):
+    perms = 頻道.permissions_for(interaction.guild.me)
+    if not (perms.view_channel and perms.send_messages):
+        await interaction.response.send_message(
+            f"Bot 在 {頻道.mention} 沒有「檢視頻道」或「傳送訊息」權限，請先調整頻道權限。", ephemeral=True)
+        return
+    current = (settings.get_welcome(interaction.guild_id) or {}).get("message", settings.DEFAULT_WELCOME)
+    await interaction.response.send_modal(WelcomeMessageModal(頻道, current))
+
+
+@welcome_group.command(name="開關", description="啟用或停用歡迎詞")
+@app_commands.describe(啟用="True = 啟用，False = 停用")
+@app_commands.checks.has_permissions(administrator=True)
+async def cmd_welcome_toggle(interaction: discord.Interaction, 啟用: bool):
+    cfg = settings.get_welcome(interaction.guild_id)
+    if 啟用 and not (cfg and cfg.get("channel_id")):
+        await interaction.response.send_message("尚未設定歡迎詞，請先使用 `/歡迎 設定`。", ephemeral=True)
+        return
+    if cfg:
+        settings.set_welcome(interaction.guild_id, enabled=啟用)
+    log.info("%s 將歡迎詞設為%s", interaction.user, "啟用" if 啟用 else "停用")
+    await interaction.response.send_message(f"歡迎詞已{'啟用 ✅' if 啟用 else '停用 ⛔'}。", ephemeral=True)
+
+
+@welcome_group.command(name="查看", description="查看目前的歡迎詞設定")
+@app_commands.checks.has_permissions(administrator=True)
+async def cmd_welcome_show(interaction: discord.Interaction):
+    cfg = settings.get_welcome(interaction.guild_id)
+    if not cfg:
+        await interaction.response.send_message(
+            f"尚未設定歡迎詞，請使用 `/歡迎 設定`。\n\n{WELCOME_HELP}", ephemeral=True)
+        return
+    channel = interaction.guild.get_channel(cfg.get("channel_id") or 0)
+    await interaction.response.send_message(
+        f"狀態：{'啟用 ✅' if cfg.get('enabled') else '停用 ⛔'}\n"
+        f"頻道：{channel.mention if channel else '（頻道已不存在，請重新設定）'}\n"
+        f"歡迎詞：\n```\n{cfg['message']}\n```\n{WELCOME_HELP}",
+        ephemeral=True,
+    )
+
+
+@welcome_group.command(name="測試", description="以你自己當作新成員，實際在歡迎頻道發送一次歡迎詞")
+@app_commands.checks.has_permissions(administrator=True)
+async def cmd_welcome_test(interaction: discord.Interaction):
+    cfg = settings.get_welcome(interaction.guild_id)
+    channel = interaction.guild.get_channel(cfg.get("channel_id") or 0) if cfg else None
+    if channel is None:
+        await interaction.response.send_message("尚未設定歡迎頻道，請先使用 `/歡迎 設定`。", ephemeral=True)
+        return
+    try:
+        await send_welcome(interaction.user, channel, cfg["message"])
+    except discord.Forbidden:
+        await interaction.response.send_message(f"Bot 無法在 {channel.mention} 發送訊息（權限不足）。", ephemeral=True)
+        return
+    await interaction.response.send_message(f"已在 {channel.mention} 發送測試歡迎詞。", ephemeral=True)
+
+
+tree.add_command(welcome_group)
+
+
+@client.event
+async def on_member_join(member: discord.Member):
+    if member.bot:
+        return
+    cfg = settings.get_welcome(member.guild.id)
+    if not cfg or not cfg.get("enabled"):
+        return
+    channel = member.guild.get_channel(cfg.get("channel_id") or 0)
+    if channel is None:
+        log.warning("%s 的歡迎頻道已不存在，請重新使用 /歡迎 設定", member.guild.name)
+        return
+    try:
+        await send_welcome(member, channel, cfg["message"])
+        log.info("已在 #%s 歡迎新成員 %s", channel.name, member)
+    except discord.Forbidden:
+        log.error("權限不足：Bot 無法在 #%s 發送歡迎詞", channel.name)
+    except discord.HTTPException as e:
+        log.error("發送歡迎詞失敗：%s", e)
+
+
 @tree.error
 async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
     if isinstance(error, app_commands.MissingPermissions):
@@ -230,9 +362,9 @@ async def on_ready():
         _commands_synced = True
         for guild in client.guilds:
             await sync_commands(guild)
-    log.info("偵測表情：%s", TARGET_EMOJI or "（任何表情）")
+    log.info("預設偵測表情：%s（各伺服器可在網頁後台另外設定）", TARGET_EMOJI or "（任何表情）")
     if ALLOWED_CHANNEL_IDS:
-        log.info("僅限頻道：%s", ", ".join(map(str, ALLOWED_CHANNEL_IDS)))
+        log.info("預設僅限頻道：%s", ", ".join(map(str, ALLOWED_CHANNEL_IDS)))
 
 
 @client.event
@@ -243,7 +375,8 @@ async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
     member: discord.Member = payload.member
     if member.bot:
         return
-    if not emoji_matches(payload.emoji):
+    target_emoji, allowed_channels = echo_config(payload.guild_id)
+    if not emoji_matches(payload.emoji, target_emoji):
         return
 
     channel = client.get_channel(payload.channel_id)
@@ -262,7 +395,7 @@ async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
         if base_channel is None:
             return
 
-    if ALLOWED_CHANNEL_IDS and channel.id not in ALLOWED_CHANNEL_IDS and base_channel.id not in ALLOWED_CHANNEL_IDS:
+    if allowed_channels and channel.id not in allowed_channels and base_channel.id not in allowed_channels:
         return
 
     if not isinstance(base_channel, (discord.TextChannel, discord.ForumChannel, discord.VoiceChannel, discord.StageChannel)):
@@ -318,6 +451,37 @@ async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
         log.error("權限不足：請給 Bot『管理 Webhook』與『讀取訊息歷史』權限（#%s）", base_channel.name)
     except discord.HTTPException as e:
         log.error("發送失敗：%s", e)
+
+
+# ─────────────────────────── 網頁後台 ───────────────────────────
+
+WEB_CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "").strip()
+WEB_BASE_URL = os.getenv("WEB_BASE_URL", "").strip() or "http://localhost:8080"
+WEB_HOST = os.getenv("WEB_HOST", "").strip() or "127.0.0.1"
+WEB_PORT = int(os.getenv("WEB_PORT", "").strip() or 8080)
+
+
+async def setup_hook():
+    """Bot 登入後、連上 Discord 前執行：啟動網頁後台。"""
+    if not WEB_CLIENT_SECRET:
+        log.info("未設定 DISCORD_CLIENT_SECRET，網頁後台不啟動（只用斜線指令設定）")
+        return
+    from web import Dashboard, start_dashboard
+    dashboard = Dashboard(
+        client,
+        client_id=os.getenv("DISCORD_CLIENT_ID", "").strip(),
+        client_secret=WEB_CLIENT_SECRET,
+        base_url=WEB_BASE_URL,
+        default_emoji=TARGET_EMOJI,
+        default_channels=ALLOWED_CHANNEL_IDS,
+    )
+    try:
+        await start_dashboard(dashboard, WEB_HOST, WEB_PORT)
+    except OSError as e:
+        log.error("網頁後台啟動失敗（連接埠 %s 可能被占用）：%s", WEB_PORT, e)
+
+
+client.setup_hook = setup_hook
 
 
 if __name__ == "__main__":
