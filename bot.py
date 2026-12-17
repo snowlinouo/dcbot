@@ -139,14 +139,42 @@ async def on_webhooks_update(channel: discord.abc.GuildChannel):
 
 # ─────────────────────────── 斜線指令（限管理員） ───────────────────────────
 
-async def sync_commands(guild: discord.Guild) -> None:
-    """把指令同步到指定伺服器（伺服器指令會立即生效）。"""
+async def sync_commands(guild: discord.Guild) -> bool:
+    """把指令同步到指定伺服器（伺服器指令會立即生效）；在網頁後台停用的指令不會出現在該伺服器。"""
+    disabled = settings.get_disabled_commands(guild.id)
+    tree.clear_commands(guild=guild)
+    for cmd in tree.get_commands():  # 全域註冊的指令（只當作範本，不會同步到全域）
+        if cmd.name not in disabled:
+            tree.add_command(cmd, guild=guild)
     try:
-        tree.copy_global_to(guild=guild)
         await tree.sync(guild=guild)
-        log.info("已同步斜線指令到伺服器：%s", guild.name)
+        log.info("已同步斜線指令到伺服器：%s（停用：%s）", guild.name, "、".join(sorted(disabled)) or "無")
+        return True
     except discord.HTTPException as e:
         log.error("同步斜線指令到 %s 失敗：%s", guild.name, e)
+        return False
+
+
+def command_list() -> list[dict]:
+    """給網頁後台顯示用的指令清單。"""
+    result = []
+    for cmd in tree.get_commands():
+        subs = [f"{c.name}：{c.description}" for c in getattr(cmd, "commands", [])]
+        result.append({"name": cmd.name, "description": cmd.description, "subcommands": subs})
+    return result
+
+
+async def check_command_enabled(interaction: discord.Interaction) -> bool:
+    """Discord 用戶端的指令列表有時會慢幾秒才更新；保險起見執行時也再擋一次。"""
+    cmd = interaction.command
+    root = cmd.root_parent or cmd if cmd else None
+    if interaction.guild_id and root and root.name in settings.get_disabled_commands(interaction.guild_id):
+        await interaction.response.send_message("這個指令已在本伺服器停用。", ephemeral=True)
+        return False
+    return True
+
+
+tree.interaction_check = check_command_enabled
 
 
 @tree.command(name="刪除webhook", description="刪除本 Bot 建立的 Webhook（限管理員）")
@@ -475,6 +503,8 @@ async def setup_hook():
         default_emoji=TARGET_EMOJI,
         default_channels=ALLOWED_CHANNEL_IDS,
         webhook_cache=_webhook_cache,
+        command_list=command_list,
+        sync_commands=sync_commands,
     )
     try:
         await start_dashboard(dashboard, WEB_HOST, WEB_PORT)

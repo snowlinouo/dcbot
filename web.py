@@ -45,6 +45,7 @@ SECTIONS = [
     ("welcome", "waving_hand", "新成員歡迎詞", "新成員加入伺服器時，自動在指定頻道發送歡迎訊息。"),
     ("echo", "add_reaction", "反應複誦", "成員對訊息按指定表情時，Bot 用該成員的頭像與暱稱把訊息再發一次。"),
     ("webhooks", "webhook", "Webhook 管理", "反應複誦是透過 Webhook 發送訊息的。可以在這裡刪除 Bot 建立的 Webhook 或清除快取。"),
+    ("bot", "settings", "機器人設定", "設定這個伺服器可以使用哪些斜線指令。"),
 ]
 
 # 各頁面完成動作後顯示的提示（Snackbar）
@@ -56,6 +57,8 @@ NOTICES = {
     "deleted": "已刪除 {n} 個 Webhook，之後有人按反應時 Bot 會自動重新建立",
     "cache_cleared": "已清除 {n} 筆 Webhook 快取",
     "no_perm": "Bot 缺少「管理 Webhook」權限",
+    "commands_saved": "指令設定已儲存，Discord 的指令列表已更新（用戶端可能要幾秒才會刷新）",
+    "sync_failed": "設定已儲存，但更新 Discord 指令列表失敗，請稍後再儲存一次",
 }
 
 e = html.escape
@@ -82,7 +85,8 @@ def category_label(ch) -> str:
 
 class Dashboard:
     def __init__(self, client: discord.Client, *, client_id: str, client_secret: str, base_url: str,
-                 default_emoji: str, default_channels: set[int], webhook_cache: dict | None = None):
+                 default_emoji: str, default_channels: set[int], webhook_cache: dict | None = None,
+                 command_list=None, sync_commands=None):
         self.client = client
         self._client_id = client_id
         self.client_secret = client_secret
@@ -93,6 +97,9 @@ class Dashboard:
         self.default_channels = default_channels
         # 跟 bot.py 共用同一個「頻道 ID -> Webhook」快取
         self.webhook_cache = webhook_cache if webhook_cache is not None else {}
+        # bot.py 提供：取得斜線指令清單、重新同步某個伺服器的指令
+        self.command_list = command_list or (lambda: [])
+        self.sync_commands = sync_commands
         # session token -> {"user": {...}, "guilds": [...], "csrf": str, "expires": float}
         self.sessions: dict[str, dict] = {}
 
@@ -703,6 +710,67 @@ class Dashboard:
         log.info("%s 在網頁後台清除了 %s 的 Webhook 快取：%d 筆", member, guild.name, len(ids))
         raise web.HTTPFound(f"/guild/{guild.id}/webhooks?msg=cache_cleared&n={len(ids)}")
 
+    # ───────────── 機器人設定 ─────────────
+
+    async def bot_page(self, request: web.Request) -> web.Response:
+        sess = self.require_session(request)
+        guild, _ = await self.manageable_guild(request, sess)
+        disabled = settings.get_disabled_commands(guild.id)
+
+        rows = ""
+        for cmd in self.command_list():
+            subs = "".join(f'<span class="sub-cmd">{e(sub)}</span>' for sub in cmd["subcommands"])
+            rows += f"""
+            <label class="list-row cmd-row">
+              <div class="list-icon slash">/</div>
+              <div class="list-text"><div class="title-s">/{e(cmd["name"])}</div>
+                <div class="body-s supporting">{e(cmd["description"])}</div>
+                {f'<div class="sub-cmds">{subs}</div>' if subs else ""}</div>
+              <input type="checkbox" class="switch" name="enabled" value="{e(cmd["name"])}" role="switch"
+                     aria-label="啟用 /{e(cmd["name"])}"{"" if cmd["name"] in disabled else " checked"}>
+            </label>"""
+        if not rows:
+            rows = f'<div class="empty">{icon("inbox")}<span>沒有斜線指令</span></div>'
+
+        body = f"""
+        <div class="page-head">
+          <div class="head-icon">{icon("settings")}</div>
+          <div><h1 class="headline">機器人設定</h1>
+          <p class="supporting">{e(SECTIONS[4][3])}</p></div>
+        </div>
+        <form method="post" action="/guild/{guild.id}/bot" id="bot-form">
+          <input type="hidden" name="csrf" value="{sess["csrf"]}">
+          <section class="card">
+            <h2 class="title-m">斜線指令</h2>
+            <p class="body-m supporting">關閉的指令會從這個伺服器的指令列表中移除，其他伺服器不受影響。
+            這些指令原本就只有管理員看得到。</p>
+            <div class="list cmd-list">{rows}</div>
+            <p class="body-s supporting note">{icon("info")}停用指令只會讓指令無法使用，功能本身不受影響。
+            例如停用 /歡迎 後，新成員歡迎詞仍會照「新成員歡迎詞」頁的設定發送。</p>
+          </section>
+        </form>
+        <div class="actions">
+          <button class="btn filled" form="bot-form">{icon("save")}儲存設定</button>
+        </div>"""
+        return await self.guild_page(request, sess, guild, "bot", body)
+
+    async def bot_save(self, request: web.Request) -> web.Response:
+        sess = self.require_session(request)
+        guild, member = await self.manageable_guild(request, sess)
+        form = await request.post()
+        self.check_csrf(sess, form)
+
+        all_names = {c["name"] for c in self.command_list()}
+        enabled = {str(v) for v in form.getall("enabled", [])}
+        disabled = all_names - enabled
+        if disabled == settings.get_disabled_commands(guild.id):
+            raise web.HTTPFound(f"/guild/{guild.id}/bot?msg=saved")
+
+        settings.set_disabled_commands(guild.id, disabled)
+        log.info("%s 在網頁後台更新了 %s 的指令設定（停用：%s）", member, guild.name, "、".join(sorted(disabled)) or "無")
+        ok = await self.sync_commands(guild) if self.sync_commands else True
+        raise web.HTTPFound(f"/guild/{guild.id}/bot?msg={'commands_saved' if ok else 'sync_failed'}")
+
     def make_app(self) -> web.Application:
         app = web.Application()
         app.add_routes([
@@ -719,6 +787,8 @@ class Dashboard:
             web.get("/guild/{guild_id}/webhooks", self.webhooks_page),
             web.post("/guild/{guild_id}/webhooks/delete", self.webhooks_delete),
             web.post("/guild/{guild_id}/webhooks/clear-cache", self.webhooks_clear_cache),
+            web.get("/guild/{guild_id}/bot", self.bot_page),
+            web.post("/guild/{guild_id}/bot", self.bot_save),
         ])
         return app
 
@@ -958,6 +1028,16 @@ textarea { resize:vertical; min-height:120px; }
 .error-card { display:flex; gap:16px; align-items:flex-start; background:var(--error-container); color:var(--on-error-container); box-shadow:none; }
 .error-card .ms { font-size:24px; }
 .error-card p { margin:4px 0 0; }
+
+/* 指令列表 */
+.cmd-row { cursor:pointer; padding:12px 0; }
+.list-icon.slash { font-family:"Roboto Mono",Consolas,monospace; font-size:20px; font-weight:700; }
+.sub-cmds { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; white-space:normal !important; }
+.sub-cmd { font-size:12px; line-height:16px; padding:4px 8px; border-radius:8px; border:1px solid var(--outline-variant);
+           color:var(--on-surface-variant); }
+.cmd-list { margin-top:8px; }
+.note { display:flex; gap:8px; align-items:flex-start; margin:16px 0 0; }
+.note .ms { font-size:16px; }
 
 /* Snackbar */
 .snackbar { position:fixed; left:24px; bottom:24px; z-index:20; min-height:48px; display:flex; align-items:center; padding:14px 16px;

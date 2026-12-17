@@ -5,7 +5,8 @@
 {
   "123456789012345678": {
     "welcome": {"enabled": true, "channel_id": 123, "message": "歡迎 {user}！"},
-    "echo":    {"enabled": true, "emoji": "➕", "channel_ids": [123, 456]}
+    "echo":    {"enabled": true, "emoji": "➕", "channel_ids": [123, 456]},
+    "disabled_commands": ["刪除webhook"]
   }
 }
 
@@ -82,6 +83,16 @@ def set_welcome(guild_id: int, *, channel_id: int | None = None, message: str | 
 def get_echo(guild_id: int) -> dict | None:
     """回傳這個伺服器的複誦設定；沒設定過則回傳 None（代表使用 .env 預設值）。"""
     return _data.get(str(guild_id), {}).get("echo")
+
+
+def get_disabled_commands(guild_id: int) -> set[str]:
+    """這個伺服器停用的斜線指令名稱（最上層指令，例如 "歡迎"）。"""
+    return set(_data.get(str(guild_id), {}).get("disabled_commands", []))
+
+
+def set_disabled_commands(guild_id: int, names: set[str]) -> None:
+    _data.setdefault(str(guild_id), {})["disabled_commands"] = sorted(names)
+    save()
 
 
 def set_echo(guild_id: int, *, emoji: str, channel_ids: list[int], enabled: bool = True) -> None:
