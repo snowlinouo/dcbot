@@ -7,6 +7,7 @@
 | **反應複誦** | 成員在訊息上按 ➕，Bot 會用該成員的伺服器頭像與暱稱，把那則訊息再發一次 |
 | **成員異動訊息** | 成員加入、離開、被禁言、踢出、停權時自動發送訊息，可附加 Embed 卡片；也能私訊新成員 |
 | **管理指令** | `/禁言`、`/解除禁言`、`/踢出`、`/停權`、`/解除停權` |
+| **音樂** | 在語音頻道播放 YouTube、Spotify、Bilibili 的歌曲、專輯、播放清單，或直接用關鍵字搜尋 |
 | **網頁後台** | 用 Discord 登入，管理以上所有設定，還能分別開關每個斜線指令 |
 
 ## 目錄
@@ -49,6 +50,8 @@
 | Moderate Members（禁言成員） | `/禁言` |
 | Kick Members（踢出成員） | `/踢出` |
 | Ban Members（停權成員） | `/停權` |
+| Connect（連接） | 音樂：加入語音頻道 |
+| Speak（說話） | 音樂：播放 |
 
 > Bot 已經在伺服器裡、之後才新增功能的話，不用重新邀請：到「伺服器設定 → 身分組」，在 Bot 的身分組勾上缺少的權限就好。
 > 網頁後台「所有伺服器」頁的「邀請 Bot」連結也已經包含上面全部的權限。
@@ -56,6 +59,8 @@
 ### 2. 安裝與啟動（Windows）
 
 1. 安裝 Python 3.10 以上（安裝時勾選 *Add Python to PATH*）
+   - 要用音樂功能的話，另外安裝 **FFmpeg** 和 **Node.js**（YouTube 需要），用 PowerShell 執行：
+     `winget install Gyan.FFmpeg` 、 `winget install OpenJS.NodeJS.LTS`
 2. 把 `.env.example` 複製一份，改名為 `.env`，填入 `DISCORD_TOKEN=你的Token`
 3. 雙擊 `start.bat`（第一次會自動建立虛擬環境並安裝套件）
 
@@ -67,6 +72,39 @@
 pip install -r requirements.txt
 python bot.py
 ```
+
+### 3. 開機自動執行（選用）
+
+用 Windows 的「工作排程器」在開機時於背景啟動 Bot，**不用登入**也會執行，沒有視窗。
+`autostart.bat` 會把紀錄寫到 `logs\bot.log`，Bot 意外結束時 30 秒後自動重新啟動。
+
+**設定**：用「以系統管理員身分執行」的 PowerShell，在專案資料夾執行（請先用 `start.bat` 跑過一次，建立好 `.venv`）：
+
+```powershell
+$repo = (Get-Location).Path
+$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument "/c `"$repo\autostart.bat`"" -WorkingDirectory $repo
+$trigger = New-ScheduledTaskTrigger -AtStartup; $trigger.Delay = "PT30S"
+$principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Limited
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName dcbot -Action $action -Trigger $trigger -Principal $principal -Settings $settings
+```
+
+- 以你自己的帳號身分執行（不需要儲存密碼），開機後等 30 秒讓網路先連上。
+- 沒有執行時間上限（工作排程器預設 3 天會強制停止，這裡已關掉）。
+
+**常用操作**（PowerShell）：
+
+| 要做什麼 | 指令 |
+|---|---|
+| 查看紀錄 | `Get-Content logs\bot.log -Tail 30 -Wait -Encoding UTF8` |
+| 停止 Bot | 雙擊 `stop.bat` |
+| 在背景啟動 | `Start-ScheduledTask dcbot` |
+| 改完程式後重新啟動 | 先執行 `stop.bat`，再 `Start-ScheduledTask dcbot` |
+| 取消開機自動執行 | `Unregister-ScheduledTask dcbot`（需系統管理員） |
+
+> 同一時間只會有一個 Bot 在執行（兩個同時執行會重複回應）。背景的 Bot 在跑時雙擊 `start.bat`，會提示「Bot 已經在執行中」並結束；
+> 要用 `start.bat` 看即時畫面，請先執行 `stop.bat`。
+> 反過來，用 `start.bat` 開著 Bot 時，背景的自動執行會每 5 分鐘檢查一次，等它關掉後再接手。
 
 ---
 
@@ -149,6 +187,37 @@ python bot.py
 
 Embed 卡片請到網頁後台編輯。
 
+### 音樂
+
+先加入語音頻道，再用 `/播放`，Bot 就會進到你的語音頻道開始播放。
+
+| 可以貼的東西 | 怎麼播 |
+|---|---|
+| YouTube 影片、播放清單（`youtube.com`、`youtu.be`、`music.youtube.com`） | 直接播放 |
+| Bilibili 影片（`bilibili.com`、`b23.tv` 短網址） | 直接播放 |
+| Spotify 歌曲、專輯、播放清單、藝人（`open.spotify.com`、`spotify.link` 短網址） | Spotify 不開放音訊串流，所以 Bot 會讀取歌名與歌手，到 YouTube 找同一首來播（優先選長度相同的版本） |
+| 一般文字 | 用關鍵字搜尋 YouTube；`搜尋平台` 選 Bilibili 就改搜尋 Bilibili |
+
+- 播放清單一次最多加入 500 首，佇列上限也是 500 首。
+- 第一個搜尋結果播不了（例如有年齡限制）時，會自動改播下一個結果。
+- 每首歌開始時會發一則「正在播放」訊息，下面有 **暫停／繼續、跳過、循環、停止、佇列** 按鈕。
+- 只有和 Bot 在**同一個語音頻道**的人才能操作。
+- 佇列播完 3 分鐘沒有新歌，或語音頻道裡只剩 Bot 1 分鐘，Bot 會自動離開。
+- 年齡限制的 YouTube 影片需要登入才能播：用瀏覽器擴充功能匯出 YouTube 的 `cookies.txt`，在 `.env` 填入 `YTDLP_COOKIES=檔案路徑`。
+
+| 指令 | 說明 |
+|---|---|
+| `/播放 歌曲 [搜尋平台] [插隊]` | 網址或關鍵字；`插隊` 選 True 會排到下一首 |
+| `/暫停`、`/繼續` | 暫停 / 繼續播放 |
+| `/跳過` | 跳過目前這首 |
+| `/停止` | 停止播放、清空佇列並離開語音頻道 |
+| `/佇列 [頁數]` | 查看接下來的歌（每頁 15 首） |
+| `/正在播放` | 目前的歌曲和播放進度 |
+| `/循環 模式` | 關閉 / 單曲循環 / 佇列循環 |
+| `/隨機` | 打亂佇列順序 |
+| `/音量 百分比` | 1～200%（預設 50%） |
+| `/移除 位置` | 從佇列移除一首歌 |
+
 ### Webhook 管理
 
 反應複誦是透過 Bot 建立的 Webhook 發送的。Webhook 被手動刪除或發送異常時，可以：
@@ -170,6 +239,7 @@ Embed 卡片請到網頁後台編輯。
 | `/停權`、`/解除停權` | 停權 / 解除停權 | 有「停權成員」權限的人 |
 | `/刪除webhook` | 刪除 Bot 建立的 Webhook | 管理員 |
 | `/清除webhook快取` | 清除 Webhook 快取 | 管理員 |
+| `/播放`、`/暫停`、`/繼續`、`/跳過`、`/停止`、`/佇列`、`/正在播放`、`/循環`、`/隨機`、`/音量`、`/移除` | 音樂（見上方「音樂」） | 所有人（操作播放要在同一個語音頻道） |
 
 每個指令都可以在網頁後台的「**機器人設定**」頁分別關閉。關閉的指令會從**該伺服器**的指令列表中移除（其他伺服器不受影響）；
 關閉指令不會停掉功能本身，例如關掉 `/歡迎` 後，加入訊息仍會照網頁上的設定發送。
@@ -246,6 +316,8 @@ Embed 卡片請到網頁後台編輯。
 | `DISCORD_CLIENT_ID` | 網頁後台用的應用程式 ID（選填，留空會自動使用 Bot 的） | 空 |
 | `WEB_BASE_URL` | 網頁後台的網址 | `http://localhost:8080` |
 | `WEB_HOST` / `WEB_PORT` | 網頁後台監聽的位址 / 連接埠 | `127.0.0.1` / `8080` |
+| `FFMPEG_PATH` | 音樂：`ffmpeg.exe` 的完整路徑；留空 = 自動尋找（PATH、winget 安裝位置） | 空 |
+| `YTDLP_COOKIES` | 音樂：YouTube 的 `cookies.txt` 路徑，播放年齡限制影片才需要 | 空 |
 
 - `TARGET_EMOJI`、`ALLOWED_CHANNEL_IDS` 只是**預設值**；在網頁後台儲存過某個伺服器的反應複誦設定後，那個伺服器就改用網頁上的設定。
 - 頻道 ID：Discord 設定 → 進階 → 開啟「開發者模式」，再對頻道按右鍵 →「複製頻道 ID」。
@@ -273,10 +345,14 @@ cogs/                各功能模組（discord.py 的 Cog）
   echo.py            反應複誦、/刪除webhook、/清除webhook快取
   members.py         成員異動訊息的事件偵測、/歡迎
   moderation.py      /禁言、/解除禁言、/踢出、/停權、/解除停權
+  music.py           音樂播放器、/播放 等音樂指令、「正在播放」按鈕
 member_events.py     成員異動訊息的變數、預設內容、Embed 產生與發送
+music_sources.py     音樂來源解析（YouTube / Bilibili 用 yt-dlp，Spotify 讀歌名後到 YouTube 搜尋）
 settings.py          讀寫 settings.json
 web.py               網頁後台
-start.bat            Windows 一鍵啟動
+start.bat            Windows 一鍵啟動（有視窗）
+autostart.bat        開機自動執行用（背景執行，紀錄寫到 logs\bot.log）
+stop.bat             停止 Bot
 ```
 
 **新增一個功能**：在 `cogs/` 新增一個檔案，寫一個 `commands.Cog` 類別，最後加上
@@ -302,6 +378,9 @@ async def setup(bot):
 | 被踢出卻發了「離開」、禁言沒有訊息 | Bot 缺少「檢視審核日誌」權限 |
 | 管理指令說「身分組不低於 Bot」 | 到「伺服器設定 → 身分組」把 Bot 的身分組拖到比對方高的位置 |
 | 新指令沒出現 / 關掉的指令還在 | Discord 用戶端可能要幾秒才更新，按 Ctrl+R 重新整理 |
+| `/播放` 說主機沒有安裝 ffmpeg | 執行 `winget install Gyan.FFmpeg` 後重開 Bot，或在 `.env` 設定 `FFMPEG_PATH` |
+| YouTube 突然都播不了 | YouTube 常改版，更新 yt-dlp：`.venv\Scripts\python.exe -m pip install -U "yt-dlp[default]"`，再重開 Bot |
+| Bot 進了語音頻道但沒聲音 | 確認 Bot 在該頻道有「說話」權限、沒有被伺服器靜音，以及 `/音量` 不是太小 |
 | 網頁打不開 | 確認 `.env` 有填 `DISCORD_CLIENT_SECRET`，且 Bot 的視窗有出現「網頁後台已啟動」 |
 | 登入時說 **redirect_uri 無效** | Developer Portal 的 Redirects 要跟 `WEB_BASE_URL` + `/callback` 完全一樣（注意 `https`、子網域、結尾不要多一個 `/`） |
 | 用自己的網域打開出現 **502 / Bad gateway** | Bot 沒有在執行，或 `WEB_PORT` 和 Tunnel 設定的連接埠不一致 |

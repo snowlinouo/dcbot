@@ -26,3 +26,9 @@ CLIENT_SECRET = _env("DISCORD_CLIENT_SECRET")
 WEB_BASE_URL = _env("WEB_BASE_URL", "http://localhost:8080")
 WEB_HOST = _env("WEB_HOST", "127.0.0.1")
 WEB_PORT = int(_env("WEB_PORT", "8080"))
+
+# 音樂功能（選填）
+#   FFMPEG_PATH：ffmpeg.exe 的完整路徑；留空 = 自動尋找（PATH、winget 安裝位置）
+#   YTDLP_COOKIES：YouTube cookies.txt 的路徑，播放年齡限制影片時才需要
+FFMPEG_PATH = _env("FFMPEG_PATH")
+YTDLP_COOKIES = _env("YTDLP_COOKIES")

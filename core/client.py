@@ -16,6 +16,7 @@ EXTENSIONS = [
     "cogs.echo",        # 反應複誦、Webhook 指令
     "cogs.members",     # 成員異動訊息、/歡迎
     "cogs.moderation",  # 禁言 / 踢出 / 停權
+    "cogs.music",       # 音樂播放（YouTube / Spotify / Bilibili）
 ]
 
 
@@ -25,6 +26,7 @@ class DCBot(commands.Bot):
         intents.members = True          # 需在 Developer Portal 開啟 SERVER MEMBERS INTENT
         intents.message_content = True  # 需在 Developer Portal 開啟 MESSAGE CONTENT INTENT
         intents.moderation = True       # 停權事件與審核日誌事件（踢出、禁言）
+        intents.voice_states = True     # 音樂功能：知道誰在語音頻道
         super().__init__(command_prefix=commands.when_mentioned, intents=intents,
                          help_command=None, tree_cls=BotTree)
         self._commands_synced = False

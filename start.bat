@@ -15,5 +15,6 @@ if not exist ".env" (
     exit /b 1
 )
 
+rem 已經有 Bot 在執行（例如開機自動執行的那一個）時，bot.py 會提示並直接結束
 python bot.py
 pause

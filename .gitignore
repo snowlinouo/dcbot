@@ -4,3 +4,5 @@ settings.tmp
 welcome.json
 welcome.tmp
 __pycache__/
+logs/
+bot.lock
