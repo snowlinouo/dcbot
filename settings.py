@@ -4,7 +4,7 @@
 結構：
 {
   "123456789012345678": {
-    "welcome": {"enabled": true, "channel_id": 123, "message": "歡迎 {user}！"},
+    "events":  {"join": {...}, "leave": {...}, ...}   成員異動訊息（格式見 member_events.py）
     "echo":    {"enabled": true, "emoji": "➕", "channel_ids": [123, 456]},
     "disabled_commands": ["刪除webhook"]
   }
@@ -18,13 +18,15 @@ import json
 import logging
 from pathlib import Path
 
-log = logging.getLogger("reaction-echo")
+import member_events
+
+log = logging.getLogger("dcbot")
 
 _DIR = Path(__file__).parent
 SETTINGS_FILE = _DIR / "settings.json"
 _LEGACY_WELCOME_FILE = _DIR / "welcome.json"  # 舊版只存歡迎詞的檔案
 
-DEFAULT_WELCOME = "歡迎 {user} 加入 **{server}**！你是第 {count} 位成員 🎉"
+DEFAULT_WELCOME = member_events.DEFAULTS["join"]["content"]
 WELCOME_MAX_LENGTH = 1800
 
 
@@ -61,23 +63,53 @@ def save() -> None:
     _write(_data)
 
 
+def _migrate_welcome(guild: dict) -> None:
+    """舊版只有歡迎詞（"welcome"）：搬到「加入」事件，保留原本的文字，Embed 先關閉（行為跟以前一樣）。"""
+    old = guild.pop("welcome", None)
+    if old is None:
+        return
+    events = guild.setdefault("events", {})
+    if "join" not in events:
+        join = member_events.default_config("join")
+        join.update(enabled=bool(old.get("enabled")), channel_id=old.get("channel_id"),
+                    content=old.get("message") or join["content"], embed_enabled=False)
+        events["join"] = join
+
+
+def get_event(guild_id: int, event: str) -> dict:
+    """某個伺服器某個事件的設定（沒設定過就回傳預設值，enabled=False）。"""
+    guild = _data.get(str(guild_id), {})
+    if "welcome" in guild:
+        _migrate_welcome(guild)
+        save()
+    return member_events.normalize(event, guild.get("events", {}).get(event))
+
+
+def set_event(guild_id: int, event: str, cfg: dict) -> None:
+    guild = _data.setdefault(str(guild_id), {})
+    _migrate_welcome(guild)
+    guild.setdefault("events", {})[event] = member_events.normalize(event, cfg)
+    save()
+
+
 def get_welcome(guild_id: int) -> dict | None:
-    return _data.get(str(guild_id), {}).get("welcome")
+    """/歡迎 指令用：「加入」事件的簡化版（enabled / channel_id / message）。"""
+    cfg = get_event(guild_id, "join")
+    return {"enabled": cfg["enabled"], "channel_id": cfg["channel_id"], "message": cfg["content"],
+            "embed_enabled": cfg["embed_enabled"]}
 
 
 def set_welcome(guild_id: int, *, channel_id: int | None = None, message: str | None = None,
                 enabled: bool | None = None) -> dict:
-    cfg = _data.setdefault(str(guild_id), {}).setdefault("welcome", {})
+    cfg = get_event(guild_id, "join")
     if channel_id is not None:
         cfg["channel_id"] = channel_id
     if message is not None:
-        cfg["message"] = message[:WELCOME_MAX_LENGTH]
+        cfg["content"] = message[:WELCOME_MAX_LENGTH]
     if enabled is not None:
         cfg["enabled"] = enabled
-    cfg.setdefault("message", DEFAULT_WELCOME)
-    cfg.setdefault("enabled", False)
-    save()
-    return cfg
+    set_event(guild_id, "join", cfg)
+    return get_welcome(guild_id)
 
 
 def get_echo(guild_id: int) -> dict | None:

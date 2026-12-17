@@ -9,6 +9,7 @@
 """
 
 import html
+import json
 import logging
 import secrets
 import time
@@ -18,10 +19,10 @@ import aiohttp
 import discord
 from aiohttp import web
 
+import member_events
 import settings
-from welcome import PLACEHOLDERS, send_welcome
 
-log = logging.getLogger("reaction-echo")
+log = logging.getLogger("dcbot")
 
 API = "https://discord.com/api/v10"
 SESSION_COOKIE = "dcbot_session"
@@ -35,6 +36,11 @@ BOT_PERMISSIONS = discord.Permissions(
     send_messages_in_threads=True,
     read_message_history=True,
     manage_webhooks=True,
+    embed_links=True,          # Embed 卡片
+    view_audit_log=True,       # 分辨踢出、禁言與執行者
+    moderate_members=True,     # /禁言
+    kick_members=True,         # /踢出
+    ban_members=True,          # /停權
 )
 
 ECHO_CHANNEL_TYPES = (discord.TextChannel, discord.VoiceChannel, discord.StageChannel, discord.ForumChannel)
@@ -42,7 +48,7 @@ ECHO_CHANNEL_TYPES = (discord.TextChannel, discord.VoiceChannel, discord.StageCh
 # 左側導覽列的功能頁：(網址代號, Material Symbols 圖示, 名稱, 說明)
 SECTIONS = [
     ("", "dashboard", "總覽", ""),
-    ("welcome", "waving_hand", "新成員歡迎詞", "新成員加入伺服器時，自動在指定頻道發送歡迎訊息。"),
+    ("members", "group", "成員異動訊息", "成員加入、離開、被禁言、踢出、停權時自動發送訊息，可附加 Embed 卡片。"),
     ("echo", "add_reaction", "反應複誦", "成員對訊息按指定表情時，Bot 用該成員的頭像與暱稱把訊息再發一次。"),
     ("webhooks", "webhook", "Webhook 管理", "反應複誦是透過 Webhook 發送訊息的。可以在這裡刪除 Bot 建立的 Webhook 或清除快取。"),
     ("bot", "settings", "機器人設定", "設定這個伺服器可以使用哪些斜線指令。"),
@@ -51,9 +57,14 @@ SECTIONS = [
 # 各頁面完成動作後顯示的提示（Snackbar）
 NOTICES = {
     "saved": "設定已儲存",
-    "tested": "已在歡迎頻道發送測試歡迎詞（以你自己當作新成員）",
-    "test_failed": "發送失敗：Bot 在歡迎頻道沒有發言權限",
-    "no_channel": "請先選擇歡迎頻道並儲存",
+    "tested": "已儲存並發送測試訊息（以你自己當主角）",
+    "test_failed": "發送失敗：Bot 在發送頻道沒有發言或嵌入連結權限",
+    "no_channel": "請先選擇發送頻道並儲存",
+    "saved_no_channel": "已儲存，但還沒選擇發送頻道，所以先不啟用",
+    "dm_failed": "私訊失敗：你可能關閉了這個伺服器的成員私訊",
+    "test_error": "發送失敗，請查看 Bot 的視窗紀錄（可能是圖片網址無效）",
+    "empty": "訊息文字和 Embed 都是空的，沒有東西可以發送",
+    "reset": "已換回預設內容",
     "deleted": "已刪除 {n} 個 Webhook，之後有人按反應時 Bot 會自動重新建立",
     "cache_cleared": "已清除 {n} 筆 Webhook 快取",
     "no_perm": "Bot 缺少「管理 Webhook」權限",
@@ -81,6 +92,24 @@ def avatar(url: str | None, name: str, cls: str = "gicon") -> str:
 
 def category_label(ch) -> str:
     return f"{ch.category.name} / " if getattr(ch, "category", None) else ""
+
+
+def field_item_html(f: dict) -> str:
+    inline = bool(f.get("inline"))
+    return f"""<div class="field-item">
+      <div class="field-head"><span class="title-s field-label">欄位</span>
+        <label class="check-inline"><input type="checkbox" class="inline-toggle"{" checked" if inline else ""}>並排顯示</label>
+        <input type="hidden" name="field_inline" value="{"1" if inline else "0"}">
+        <span class="spacer"></span>
+        <button type="button" class="icon-btn sm" data-move="-1" title="上移" aria-label="上移">{icon("arrow_upward")}</button>
+        <button type="button" class="icon-btn sm" data-move="1" title="下移" aria-label="下移">{icon("arrow_downward")}</button>
+        <button type="button" class="icon-btn sm danger" data-remove title="移除" aria-label="移除">{icon("close")}</button>
+      </div>
+      <div class="grid-2">
+        <div class="field"><label>名稱</label><input type="text" class="var-target" name="field_name" value="{e(f.get("name") or "")}" maxlength="256"></div>
+        <div class="field"><label>內容</label><input type="text" class="var-target" name="field_value" value="{e(f.get("value") or "")}" maxlength="1024"></div>
+      </div>
+    </div>"""
 
 
 class Dashboard:
@@ -189,7 +218,7 @@ class Dashboard:
     # ───────────── 版面 ─────────────
 
     def page(self, title: str, body: str, sess: dict | None = None, *, notice: str = "",
-             drawer: str = "") -> web.Response:
+             drawer: str = "", extra_js: str = "") -> web.Response:
         user_area = ""
         if sess:
             u = sess["user"]
@@ -229,11 +258,12 @@ class Dashboard:
 {layout}
 {snackbar}
 <script>{JS}</script>
+{f"<script>{extra_js}</script>" if extra_js else ""}
 </body>
 </html>""")
 
     async def guild_page(self, request: web.Request, sess: dict, guild: discord.Guild, section: str,
-                         body: str) -> web.Response:
+                         body: str, extra_js: str = "") -> web.Response:
         """伺服器內的頁面：左側導覽列（伺服器切換 + 功能列表）＋右側內容。"""
         managed, _ = await self.list_guilds(sess)
         sub = f"/{section}" if section else ""
@@ -266,7 +296,7 @@ class Dashboard:
         title = next(label for key, _, label, _ in SECTIONS if key == section)
         n = request.query.get("n", "")
         notice = NOTICES.get(request.query.get("msg", ""), "").replace("{n}", n if n.isdigit() else "")
-        return self.page(f"{title} · {guild.name}", body, sess, drawer=drawer, notice=notice)
+        return self.page(f"{title} · {guild.name}", body, sess, drawer=drawer, notice=notice, extra_js=extra_js)
 
     # ───────────── 登入 / 登出 / 伺服器列表 ─────────────
 
@@ -376,16 +406,14 @@ class Dashboard:
         sess = self.require_session(request)
         guild, _ = await self.manageable_guild(request, sess)
 
-        w = settings.get_welcome(guild.id) or {}
-        w_channel = guild.get_channel(w.get("channel_id") or 0)
-        w_on = bool(w.get("enabled") and w_channel)
-        w_detail = f"發送到 #{e(w_channel.name)}" if w_channel else "尚未選擇頻道"
+        on_events = [n for k, n, _ in member_events.EVENTS if settings.get_event(guild.id, k)["enabled"]]
+        m_detail = f"已開啟：{'、'.join(on_events)}" if on_events else "還沒開啟任何訊息"
 
         echo_on, emoji, channels = self.echo_effective(guild.id)
         echo_detail = f"觸發表情：{e(emoji) if emoji else '任何表情'}　·　{f'{len(channels)} 個頻道' if channels else '所有頻道'}"
 
         status = {
-            "welcome": (w_on, w_detail),
+            "members": (bool(on_events), e(m_detail)),
             "echo": (echo_on, echo_detail),
         }
         cards = ""
@@ -415,114 +443,259 @@ class Dashboard:
         <div class="grid features">{cards}</div>"""
         return await self.guild_page(request, sess, guild, "", body)
 
-    # ───────────── 新成員歡迎詞 ─────────────
+    # ───────────── 成員異動訊息 ─────────────
 
-    async def welcome_page(self, request: web.Request) -> web.Response:
+    def event_url(self, guild_id: int, event: str, msg: str = "") -> str:
+        return f"/guild/{guild_id}/members?event={event}" + (f"&msg={msg}" if msg else "")
+
+    async def welcome_redirect(self, request: web.Request) -> web.Response:
+        """舊網址 /welcome 轉到新的成員異動訊息頁。"""
+        raise web.HTTPFound(f"/guild/{request.match_info['guild_id']}/members")
+
+    async def members_page(self, request: web.Request) -> web.Response:
         sess = self.require_session(request)
         guild, member = await self.manageable_guild(request, sess)
         me = guild.me
+        event = request.query.get("event", "join")
+        if event not in member_events.EVENT_NAMES:
+            event = "join"
+        name = member_events.EVENT_NAMES[event]
+        desc = next(d for k, _, d in member_events.EVENTS if k == event)
+        cfg = settings.get_event(guild.id, event)
+        emb = cfg["embed"]
 
-        cfg = settings.get_welcome(guild.id) or {}
-        w_channel = cfg.get("channel_id")
-        w_message = cfg.get("message", settings.DEFAULT_WELCOME)
+        tabs = "".join(
+            f'<a class="tab{" active" if k == event else ""}" href="{self.event_url(guild.id, k)}">'
+            f'<span class="dot{" on" if settings.get_event(guild.id, k)["enabled"] else ""}"></span>{e(n)}</a>'
+            for k, n, _ in member_events.EVENTS)
 
-        options = ['<option value="">（請選擇頻道）</option>']
-        for ch in guild.text_channels:
-            perms = ch.permissions_for(me)
-            ok = perms.view_channel and perms.send_messages
-            options.append(
-                f'<option value="{ch.id}"{" selected" if ch.id == w_channel else ""}{"" if ok else " disabled"}>'
-                f'{e(category_label(ch))}#{e(ch.name)}{"" if ok else "（Bot 無法發言）"}</option>')
+        warnings = ""
+        perms = getattr(me, "guild_permissions", None)
+        if event in ("kick", "timeout") and perms is not None and not perms.view_audit_log:
+            warnings += (f'<div class="banner warn">{icon("warning")}<span>Bot 沒有「檢視審核日誌」權限，'
+                         f'偵測不到{e(name)}。請到「伺服器設定 → 身分組」給 Bot 這個權限。</span></div>')
 
-        chips = "".join(
-            f'<button type="button" class="chip assist" data-insert="{k}">{icon("add")}<code>{k}</code>{v}</button>'
-            for k, v in PLACEHOLDERS.items())
+        channel_field = ""
+        if event != "join_dm":
+            options = ['<option value="">（請選擇頻道）</option>']
+            for ch in guild.text_channels:
+                p = ch.permissions_for(me)
+                ok = p.view_channel and p.send_messages
+                options.append(
+                    f'<option value="{ch.id}"{" selected" if ch.id == cfg["channel_id"] else ""}{"" if ok else " disabled"}>'
+                    f'{e(category_label(ch))}#{e(ch.name)}{"" if ok else "（Bot 無法發言）"}</option>')
+            channel_field = f"""
+            <div class="field">
+              <label for="f_channel">發送頻道</label>
+              <select id="f_channel" name="channel_id">{"".join(options)}</select>
+            </div>"""
+
+        def text_input(key: str, label: str, placeholder: str = "", maxlength: int = 256) -> str:
+            return (f'<div class="field"><label for="f_{key}">{label}</label>'
+                    f'<input type="text" class="var-target" id="f_{key}" name="{key}" value="{e(str(emb.get(key) or ""))}"'
+                    f' placeholder="{e(placeholder)}" maxlength="{maxlength}"></div>')
+
+        url_ph = "https://…　或 {user_avatar}"
+        swatches = "".join(
+            f'<button type="button" class="swatch" data-color="{c}" title="{n}" aria-label="{n}" style="background:{c}"></button>'
+            for n, c in member_events.COLORS)
+        color = emb.get("color") or ""
+        field_items = "".join(field_item_html(f) for f in emb.get("fields") or [])
+        def show_var(key: str) -> bool:
+            if key == "{duration}":
+                return event == "timeout"
+            if key in ("{moderator}", "{moderator_name}", "{reason}"):
+                return event in member_events.MOD_EVENTS
+            return True
+
+        var_chips = "".join(
+            f'<button type="button" class="chip assist" data-insert="{k}" title="{e(v)}"><code>{k}</code>{e(v)}</button>'
+            for k, v in member_events.VARIABLES if show_var(k))
+
+        sample = member_events.build_vars(member, guild, moderator=member, reason="（範例）洗版", duration="10 分鐘")
+        preview_data = {
+            "vars": sample,
+            "names": {"{user}": "@" + member.display_name, "{moderator}": "@" + member.display_name},
+            "bot": {"name": getattr(me, "display_name", "Bot"),
+                    "avatar": me.display_avatar.url if hasattr(me, "display_avatar") else ""},
+        }
+        preview_json = json.dumps(preview_data, ensure_ascii=False).replace("</", "<\\/")
 
         csrf = f'<input type="hidden" name="csrf" value="{sess["csrf"]}">'
+        base = f"/guild/{guild.id}/members/{event}"
         body = f"""
         <div class="page-head">
-          <div class="head-icon">{icon("waving_hand")}</div>
-          <div><h1 class="headline">新成員歡迎詞</h1>
+          <div class="head-icon">{icon("group")}</div>
+          <div><h1 class="headline">成員異動訊息</h1>
           <p class="supporting">{e(SECTIONS[1][3])}</p></div>
         </div>
-        <form method="post" action="/guild/{guild.id}/welcome" id="welcome-form">
-          {csrf}
-          <section class="card">
-            <label class="switch-row">
-              <span><span class="title-m">啟用歡迎詞</span>
-              <span class="body-m supporting block">關閉後新成員加入時不會發送訊息。</span></span>
-              <input type="checkbox" class="switch" name="welcome_enabled" role="switch"{" checked" if cfg.get("enabled") else ""}>
-            </label>
-          </section>
-          <section class="card">
-            <h2 class="title-m">訊息設定</h2>
-            <div class="field">
-              <label for="welcome_channel">歡迎頻道</label>
-              <select id="welcome_channel" name="welcome_channel">{"".join(options)}</select>
-            </div>
-            <div class="field">
-              <label for="welcome_message">歡迎詞</label>
-              <textarea name="welcome_message" id="welcome_message" rows="5" maxlength="{settings.WELCOME_MAX_LENGTH}">{e(w_message)}</textarea>
-              <span class="helper">點下面的標籤插入替換文字</span>
-            </div>
-            <div class="chips">{chips}</div>
-          </section>
-          <section class="card">
-            <h2 class="title-m">預覽</h2>
-            <div class="preview" id="preview"
-                 data-user="@{e(member.display_name)}" data-name="{e(member.display_name)}"
-                 data-server="{e(guild.name)}" data-count="{guild.member_count or len(guild.members)}">
-              <img class="avatar" src="{e(me.display_avatar.url) if hasattr(me, 'display_avatar') else ''}" alt="">
-              <div><div class="preview-name">{e(me.display_name) if hasattr(me, 'display_name') else 'Bot'}
-                <span class="bot-tag">BOT</span></div>
-                <div class="preview-text" id="preview-text"></div></div>
-            </div>
-          </section>
-        </form>
-        <div class="actions">
-          <button class="btn filled" form="welcome-form">{icon("save")}儲存設定</button>
-          <form method="post" action="/guild/{guild.id}/welcome/test">
+        <nav class="tabs" aria-label="事件">{tabs}</nav>
+        {warnings}
+        <div class="two-col">
+          <form method="post" action="{base}" id="event-form" class="col-main">
             {csrf}
-            <button class="btn outlined">{icon("send")}發送測試</button>
-          </form>
-        </div>"""
-        return await self.guild_page(request, sess, guild, "welcome", body)
+            <section class="card">
+              <label class="switch-row">
+                <span><span class="title-m">發送「{e(name)}」訊息</span>
+                <span class="body-m supporting block">{e(desc)}</span></span>
+                <input type="checkbox" class="switch" name="enabled" role="switch"{" checked" if cfg["enabled"] else ""}>
+              </label>
+            </section>
+            <section class="card">
+              {channel_field}
+              <div class="field">
+                <label for="f_content">訊息文字</label>
+                <textarea class="var-target" id="f_content" name="content" rows="3" maxlength="2000"
+                          placeholder="留空就只送 Embed">{e(cfg["content"] or "")}</textarea>
+              </div>
+              <span class="helper flush">點一下插入變數（會插入到最後點選的欄位）</span>
+              <div class="chips">{var_chips}</div>
+            </section>
+            <section class="card">
+              <label class="switch-row">
+                <span class="title-m">附加 Embed 卡片</span>
+                <input type="checkbox" class="switch" id="f_embed_enabled" name="embed_enabled" role="switch"{" checked" if cfg["embed_enabled"] else ""}>
+              </label>
+              <div id="embed-editor">
+                <h3 class="sub-title">顏色</h3>
+                <div class="swatches">
+                  <button type="button" class="swatch none" data-color="" title="不設定顏色" aria-label="不設定顏色">{icon("block")}</button>
+                  {swatches}
+                  <label class="swatch custom" title="自訂顏色">{icon("palette")}<input type="color" id="f_color_picker" value="{e(color or "#5865F2")}"></label>
+                  <code id="color-label">{e(color or "未設定")}</code>
+                  <input type="hidden" id="f_color" name="color" value="{e(color)}">
+                </div>
 
-    async def welcome_save(self, request: web.Request) -> web.Response:
-        sess = self.require_session(request)
-        guild, member = await self.manageable_guild(request, sess)
-        form = await request.post()
-        self.check_csrf(sess, form)
+                <h3 class="sub-title">作者</h3>
+                <div class="grid-2">{text_input("author_name", "名稱", "例：{user_display_name}")}{text_input("author_icon", "圖示網址", url_ph, 512)}</div>
+                {text_input("author_url", "連結", "https://…", 512)}
+
+                <h3 class="sub-title">標題與內容</h3>
+                <div class="grid-2">{text_input("title", "標題")}{text_input("url", "標題連結", "https://…", 512)}</div>
+                <div class="field"><label for="f_description">內容</label>
+                  <textarea class="var-target" id="f_description" name="description" rows="4" maxlength="4096">{e(emb.get("description") or "")}</textarea></div>
+
+                <h3 class="sub-title">欄位</h3>
+                <div id="fields">{field_items}</div>
+                <button type="button" class="btn tonal sm" id="add-field">{icon("add")}新增欄位</button>
+
+                <h3 class="sub-title">圖片</h3>
+                <div class="grid-2">{text_input("thumbnail", "右上角縮圖", url_ph, 512)}{text_input("image", "大圖", url_ph, 512)}</div>
+
+                <h3 class="sub-title">頁尾</h3>
+                <div class="grid-2">{text_input("footer_text", "文字", "", 2048)}{text_input("footer_icon", "圖示網址", url_ph, 512)}</div>
+                <label class="switch-row compact">
+                  <span>顯示發送時間</span>
+                  <input type="checkbox" class="switch" id="f_timestamp" name="timestamp" role="switch"{" checked" if emb.get("timestamp") else ""}>
+                </label>
+              </div>
+            </section>
+            <div class="actions">
+              <button class="btn filled">{icon("save")}儲存設定</button>
+              <button class="btn outlined" formaction="{base}/test">{icon("send")}儲存並發送測試</button>
+              <button class="btn text" formaction="{base}/reset" data-confirm="確定要把「{e(name)}」的訊息文字和 Embed 換回預設內容嗎？（頻道和開關不會變）">{icon("restart_alt")}換回預設內容</button>
+            </div>
+          </form>
+          <aside class="col-side">
+            <div class="preview-sticky">
+              <h2 class="title-m">預覽</h2>
+              <div class="dc-preview" id="dc-preview"></div>
+              <p class="body-s supporting">預覽用你自己當主角。{"私訊會發給新成員本人。" if event == "join_dm" else ""}</p>
+            </div>
+          </aside>
+        </div>
+        <template id="field-template">{field_item_html({"name": "", "value": "", "inline": False})}</template>
+        <script type="application/json" id="preview-data">{preview_json}</script>"""
+        return await self.guild_page(request, sess, guild, "members", body, extra_js=MEMBERS_JS)
+
+    def parse_event_form(self, guild: discord.Guild, event: str, form) -> dict:
+        def text(key: str, limit: int) -> str:
+            return str(form.get(key, "")).replace("\r\n", "\n").strip()[:limit]
 
         channel_id = None
-        raw = str(form.get("welcome_channel", ""))
-        if raw.isdigit():
-            ch = guild.get_channel(int(raw))
-            if isinstance(ch, discord.TextChannel):
-                channel_id = ch.id
-        enabled = form.get("welcome_enabled") == "on"
-        if enabled and channel_id is None:
-            raise web.HTTPFound(f"/guild/{guild.id}/welcome?msg=no_channel")
-        message = str(form.get("welcome_message", "")).replace("\r\n", "\n").strip() or settings.DEFAULT_WELCOME
-        settings.set_welcome(guild.id, channel_id=channel_id, message=message, enabled=enabled)
+        raw = str(form.get("channel_id", ""))
+        if event != "join_dm" and raw.isdigit() and isinstance(guild.get_channel(int(raw)), discord.TextChannel):
+            channel_id = int(raw)
+        color = str(form.get("color", ""))
+        names, values = form.getall("field_name", []), form.getall("field_value", [])
+        inlines = form.getall("field_inline", [])
+        fields = []
+        for i, (n, v) in enumerate(zip(names, values)):
+            n = str(n).strip()[:member_events.LIMITS["field_name"]]
+            v = str(v).replace("\r\n", "\n").strip()[:member_events.LIMITS["field_value"]]
+            if n or v:
+                fields.append({"name": n, "value": v, "inline": i < len(inlines) and str(inlines[i]) == "1"})
+        return {
+            "enabled": form.get("enabled") == "on",
+            "channel_id": channel_id,
+            "content": text("content", member_events.LIMITS["content"]),
+            "embed_enabled": form.get("embed_enabled") == "on",
+            "embed": {
+                "color": color if member_events.parse_color(color) is not None else "",
+                "author_name": text("author_name", 256), "author_icon": text("author_icon", 512),
+                "author_url": text("author_url", 512),
+                "title": text("title", 256), "url": text("url", 512),
+                "description": text("description", 4096),
+                "fields": fields[:member_events.MAX_FIELDS],
+                "thumbnail": text("thumbnail", 512), "image": text("image", 512),
+                "footer_text": text("footer_text", 2048), "footer_icon": text("footer_icon", 512),
+                "timestamp": form.get("timestamp") == "on",
+            },
+        }
 
-        log.info("%s 在網頁後台更新了 %s 的歡迎詞", member, guild.name)
-        raise web.HTTPFound(f"/guild/{guild.id}/welcome?msg=saved")
-
-    async def welcome_test(self, request: web.Request) -> web.Response:
+    async def _event_request(self, request: web.Request):
         sess = self.require_session(request)
         guild, member = await self.manageable_guild(request, sess)
-        self.check_csrf(sess, await request.post())
-        cfg = settings.get_welcome(guild.id) or {}
-        channel = guild.get_channel(cfg.get("channel_id") or 0)
-        if channel is None:
-            raise web.HTTPFound(f"/guild/{guild.id}/welcome?msg=no_channel")
+        event = request.match_info["event"]
+        if event not in member_events.EVENT_NAMES:
+            raise web.HTTPNotFound()
+        form = await request.post()
+        self.check_csrf(sess, form)
+        return guild, member, event, form
+
+    def _save_event(self, guild: discord.Guild, member, event: str, form) -> str:
+        """儲存表單；回傳要顯示的提示代號。"""
+        cfg = self.parse_event_form(guild, event, form)
+        msg = "saved"
+        if cfg["enabled"] and event != "join_dm" and cfg["channel_id"] is None:
+            cfg["enabled"] = False
+            msg = "saved_no_channel"
+        settings.set_event(guild.id, event, cfg)
+        log.info("%s 在網頁後台更新了 %s 的「%s」訊息", member, guild.name, member_events.EVENT_NAMES[event])
+        return msg
+
+    async def event_save(self, request: web.Request) -> web.Response:
+        guild, member, event, form = await self._event_request(request)
+        raise web.HTTPFound(self.event_url(guild.id, event, self._save_event(guild, member, event, form)))
+
+    async def event_test(self, request: web.Request) -> web.Response:
+        guild, member, event, form = await self._event_request(request)
+        self._save_event(guild, member, event, form)
+        cfg = settings.get_event(guild.id, event)
+        variables = member_events.build_vars(member, guild, moderator=member, reason="（測試）", duration="10 分鐘")
+        if event == "join_dm":
+            destination = member
+        else:
+            destination = guild.get_channel(cfg["channel_id"] or 0)
+            if destination is None:
+                raise web.HTTPFound(self.event_url(guild.id, event, "no_channel"))
         try:
-            await send_welcome(member, channel, cfg.get("message", settings.DEFAULT_WELCOME))
-        except discord.HTTPException:
-            raise web.HTTPFound(f"/guild/{guild.id}/welcome?msg=test_failed")
-        log.info("%s 在網頁後台測試了 %s 的歡迎詞", member, guild.name)
-        raise web.HTTPFound(f"/guild/{guild.id}/welcome?msg=tested")
+            sent = await member_events.send_event(destination, cfg, variables, mention=member)
+        except discord.Forbidden:
+            raise web.HTTPFound(self.event_url(guild.id, event, "dm_failed" if event == "join_dm" else "test_failed"))
+        except discord.HTTPException as ex:
+            log.error("發送測試訊息失敗：%s", ex)
+            raise web.HTTPFound(self.event_url(guild.id, event, "test_error"))
+        raise web.HTTPFound(self.event_url(guild.id, event, "tested" if sent else "empty"))
+
+    async def event_reset(self, request: web.Request) -> web.Response:
+        guild, member, event, _ = await self._event_request(request)
+        cfg = settings.get_event(guild.id, event)
+        fresh = member_events.default_config(event)
+        fresh.update(enabled=cfg["enabled"], channel_id=cfg["channel_id"])
+        settings.set_event(guild.id, event, fresh)
+        log.info("%s 把 %s 的「%s」訊息換回預設內容", member, guild.name, member_events.EVENT_NAMES[event])
+        raise web.HTTPFound(self.event_url(guild.id, event, "reset"))
 
     # ───────────── 反應複誦 ─────────────
 
@@ -779,9 +952,11 @@ class Dashboard:
             web.get("/callback", self.callback),
             web.post("/logout", self.logout),
             web.get("/guild/{guild_id}", self.overview),
-            web.get("/guild/{guild_id}/welcome", self.welcome_page),
-            web.post("/guild/{guild_id}/welcome", self.welcome_save),
-            web.post("/guild/{guild_id}/welcome/test", self.welcome_test),
+            web.get("/guild/{guild_id}/welcome", self.welcome_redirect),
+            web.get("/guild/{guild_id}/members", self.members_page),
+            web.post("/guild/{guild_id}/members/{event}", self.event_save),
+            web.post("/guild/{guild_id}/members/{event}/test", self.event_test),
+            web.post("/guild/{guild_id}/members/{event}/reset", self.event_reset),
             web.get("/guild/{guild_id}/echo", self.echo_page),
             web.post("/guild/{guild_id}/echo", self.echo_save),
             web.get("/guild/{guild_id}/webhooks", self.webhooks_page),
@@ -814,6 +989,7 @@ CSS = """
   --inverse-surface:#303036; --inverse-on-surface:#f2eff7; --error:#ba1a1a;
   --error-container:#ffdad6; --on-error-container:#410002;
   --discord-bg:#ffffff; --discord-text:#313338; --mention-bg:rgba(88,101,242,.15); --mention-text:#4752c4;
+  --dc-embed-bg:#f2f3f5; --dc-muted:#5c5e66; --dc-link:#006ce7; --dc-embed-border:#e1e2e4;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -826,6 +1002,7 @@ CSS = """
     --inverse-surface:#e4e1e9; --inverse-on-surface:#303036; --error:#ffb4ab;
     --error-container:#93000a; --on-error-container:#ffdad6;
     --discord-bg:#313338; --discord-text:#dbdee1; --mention-bg:rgba(88,101,242,.3); --mention-text:#c9cdfb;
+    --dc-embed-bg:#2b2d31; --dc-muted:#949ba4; --dc-link:#00a8fc; --dc-embed-border:#1e1f22;
   }
 }
 * { box-sizing:border-box; }
@@ -1039,6 +1216,73 @@ textarea { resize:vertical; min-height:120px; }
 .note { display:flex; gap:8px; align-items:flex-start; margin:16px 0 0; }
 .note .ms { font-size:16px; }
 
+/* 成員異動訊息 */
+.content:has(.two-col) { max-width:1280px; }
+.tabs { display:flex; gap:4px; border-bottom:1px solid var(--outline-variant); margin-bottom:16px; overflow-x:auto; }
+.tab { display:flex; align-items:center; gap:8px; padding:0 16px; height:48px; text-decoration:none; font-weight:500;
+       color:var(--on-surface-variant); border-bottom:3px solid transparent; white-space:nowrap; }
+.tab:hover { background:color-mix(in srgb, var(--on-surface) 8%, transparent); }
+.tab.active { color:var(--primary); border-bottom-color:var(--primary); }
+.dot { width:8px; height:8px; border-radius:50%; border:1.5px solid var(--outline); }
+.dot.on { background:#3ba55d; border-color:#3ba55d; }
+.banner { display:flex; gap:12px; align-items:flex-start; padding:12px 16px; border-radius:12px; margin-bottom:16px; }
+.banner.warn { background:var(--error-container); color:var(--on-error-container); }
+.two-col { display:grid; grid-template-columns:minmax(0,1fr) 400px; gap:24px; align-items:start; }
+.col-side { position:sticky; top:80px; max-height:calc(100vh - 96px); overflow-y:auto; }
+.preview-sticky h2 { margin:0 0 12px; }
+.sub-title { font-size:14px; font-weight:500; margin:24px 0 12px; color:var(--on-surface); }
+#embed-editor .sub-title:first-child { margin-top:16px; }
+.grid-2 { display:grid; grid-template-columns:1fr 1fr; gap:0 16px; }
+.helper.flush { margin:0 0 8px; }
+.switch-row.compact { margin-top:4px; }
+.swatches { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.swatch { width:32px; height:32px; border-radius:50%; border:2px solid transparent; cursor:pointer; padding:0;
+          display:inline-flex; align-items:center; justify-content:center; box-shadow:inset 0 0 0 1px rgba(0,0,0,.15); }
+.swatch.selected { border-color:var(--on-surface); box-shadow:0 0 0 2px var(--surface-container-low) inset; }
+.swatch.none, .swatch.custom { background:var(--surface-container-highest); color:var(--on-surface-variant); position:relative; }
+.swatch.custom input { position:absolute; inset:0; opacity:0; cursor:pointer; }
+#color-label { margin-left:4px; color:var(--on-surface-variant); }
+.field-item { border:1px solid var(--outline-variant); border-radius:12px; padding:8px 16px 0; margin-bottom:12px; }
+.field-head { display:flex; align-items:center; gap:12px; margin-bottom:8px; }
+.field-head .spacer { flex:1; }
+.check-inline { display:flex; align-items:center; gap:6px; font-size:14px; cursor:pointer; color:var(--on-surface-variant); }
+.icon-btn.sm { width:32px; height:32px; }
+.icon-btn.sm .ms { font-size:18px; }
+.btn:disabled { opacity:.38; cursor:default; }
+
+/* Discord 訊息預覽 */
+.dc-preview { background:var(--discord-bg); color:var(--discord-text); border-radius:8px; padding:16px; font-size:15px; line-height:22px; }
+.dc-msg { display:flex; gap:16px; }
+.dc-avatar { width:40px; height:40px; flex-shrink:0; }
+.dc-body { flex:1; min-width:0; }
+.dc-head { display:flex; align-items:center; gap:6px; }
+.dc-name { font-weight:500; }
+.dc-time { font-size:12px; color:var(--dc-muted); }
+.dc-content { white-space:pre-wrap; word-break:break-word; }
+.dc-empty { color:var(--dc-muted); font-style:italic; }
+.mention { background:var(--mention-bg); color:var(--mention-text); border-radius:3px; padding:0 2px; font-weight:500; }
+.dc-embed { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:16px; margin-top:4px; padding:12px 16px 16px 12px;
+            background:var(--dc-embed-bg); border-left:4px solid; border-radius:4px; max-width:432px; }
+.dc-embed-main { min-width:0; display:flex; flex-direction:column; gap:8px; }
+.dc-author { display:flex; align-items:center; gap:8px; font-size:14px; font-weight:500; }
+.dc-author-icon { width:24px; height:24px; border-radius:50%; object-fit:cover; }
+.dc-title { font-weight:700; font-size:16px; }
+.dc-link { color:var(--dc-link); }
+.dc-desc, .dc-field-value { font-size:14px; line-height:18px; white-space:pre-wrap; word-break:break-word; }
+.dc-fields { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:8px; }
+.dc-field { grid-column:1 / -1; }
+.dc-field.inline { grid-column:auto; }
+.dc-field-name { font-size:14px; font-weight:700; margin-bottom:2px; }
+.dc-thumb { width:80px; height:80px; border-radius:4px; object-fit:cover; }
+.dc-image { max-width:100%; border-radius:4px; }
+.dc-footer { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--dc-muted); }
+.dc-footer-icon { width:20px; height:20px; border-radius:50%; }
+@media (max-width: 1100px) {
+  .two-col { grid-template-columns:1fr; }
+  .col-side { position:static; max-height:none; }
+}
+@media (max-width: 600px) { .grid-2 { grid-template-columns:1fr; } }
+
 /* Snackbar */
 .snackbar { position:fixed; left:24px; bottom:24px; z-index:20; min-height:48px; display:flex; align-items:center; padding:14px 16px;
             border-radius:4px; background:var(--inverse-surface); color:var(--inverse-on-surface);
@@ -1062,29 +1306,6 @@ textarea { resize:vertical; min-height:120px; }
 """
 
 JS = """
-// 插入替換文字
-const ta = document.getElementById('welcome_message');
-document.querySelectorAll('[data-insert]').forEach(b => b.addEventListener('click', () => {
-  ta.setRangeText(b.dataset.insert, ta.selectionStart, ta.selectionEnd, 'end'); ta.focus(); renderPreview();
-}));
-
-// 歡迎詞即時預覽（只用 textContent 組裝，不會執行任何 HTML）
-const pv = document.getElementById('preview');
-function renderPreview() {
-  if (!pv || !ta) return;
-  const out = document.getElementById('preview-text');
-  out.textContent = '';
-  const parts = ta.value.split(/(\\{user\\}|\\{name\\}|\\{server\\}|\\{count\\})/);
-  for (const p of parts) {
-    if (p === '{user}') { const s = document.createElement('span'); s.className = 'mention'; s.textContent = pv.dataset.user; out.append(s); }
-    else if (p === '{name}') out.append(pv.dataset.name);
-    else if (p === '{server}') out.append(pv.dataset.server);
-    else if (p === '{count}') out.append(pv.dataset.count);
-    else out.append(p);
-  }
-}
-if (ta) { ta.addEventListener('input', renderPreview); renderPreview(); }
-
 // 點選自訂表情
 const emojiInput = document.getElementById('echo_emoji');
 function markEmoji() {
@@ -1101,6 +1322,9 @@ if (clr) clr.addEventListener('click', () => document.querySelectorAll('input[na
 document.querySelectorAll('form[data-confirm]').forEach(f => f.addEventListener('submit', ev => {
   if (!confirm(f.dataset.confirm)) ev.preventDefault();
 }));
+document.querySelectorAll('button[data-confirm]').forEach(b => b.addEventListener('click', ev => {
+  if (!confirm(b.dataset.confirm)) ev.preventDefault();
+}));
 
 // 伺服器切換選單：點外面關閉
 document.addEventListener('click', ev => {
@@ -1113,4 +1337,143 @@ if (sb) {
   setTimeout(() => { sb.classList.add('hide'); setTimeout(() => sb.remove(), 400); }, 4000);
   history.replaceState(null, '', location.pathname);
 }
+"""
+
+# 成員異動訊息頁：變數插入、Embed 編輯器、即時預覽（全部用 textContent 組裝，不會執行任何 HTML）
+MEMBERS_JS = r"""
+(() => {
+const form = document.getElementById('event-form');
+if (!form) return;
+const data = JSON.parse(document.getElementById('preview-data').textContent);
+const $ = id => document.getElementById(id);
+const val = id => ($(id) || {}).value || '';
+
+// 插入變數到最後點選的欄位
+let lastTarget = $('f_content');
+form.addEventListener('focusin', ev => { if (ev.target.classList.contains('var-target')) lastTarget = ev.target; });
+document.querySelectorAll('[data-insert]').forEach(b => b.addEventListener('click', () => {
+  const t = lastTarget, end = t.selectionEnd ?? t.value.length;
+  t.setRangeText(b.dataset.insert, t.selectionStart ?? end, end, 'end'); t.focus(); render();
+}));
+
+// Embed 開關
+const embedOn = $('f_embed_enabled'), editor = $('embed-editor');
+const syncEditor = () => { editor.hidden = !embedOn.checked; };
+embedOn.addEventListener('change', syncEditor); syncEditor();
+
+// 顏色
+function setColor(c) {
+  $('f_color').value = c; $('color-label').textContent = c || '未設定';
+  if (c) $('f_color_picker').value = c;
+  document.querySelectorAll('.swatch[data-color]').forEach(s => s.classList.toggle('selected', s.dataset.color.toLowerCase() === c.toLowerCase()));
+  render();
+}
+document.querySelectorAll('.swatch[data-color]').forEach(s => s.addEventListener('click', () => setColor(s.dataset.color)));
+$('f_color_picker').addEventListener('input', ev => setColor(ev.target.value.toUpperCase()));
+
+// 欄位：新增 / 移除 / 排序 / 並排
+const fields = $('fields');
+function renumber() {
+  fields.querySelectorAll('.field-label').forEach((l, i) => l.textContent = '欄位 ' + (i + 1));
+  $('add-field').disabled = fields.children.length >= 25;
+}
+$('add-field').addEventListener('click', () => {
+  fields.append($('field-template').content.firstElementChild.cloneNode(true)); renumber(); render();
+});
+fields.addEventListener('click', ev => {
+  const item = ev.target.closest('.field-item'); if (!item) return;
+  const mv = ev.target.closest('[data-move]');
+  if (mv) {
+    const sib = mv.dataset.move === '-1' ? item.previousElementSibling : item.nextElementSibling;
+    if (sib) mv.dataset.move === '-1' ? fields.insertBefore(item, sib) : fields.insertBefore(sib, item);
+  } else if (ev.target.closest('[data-remove]')) item.remove();
+  renumber(); render();
+});
+fields.addEventListener('change', ev => {
+  if (ev.target.classList.contains('inline-toggle'))
+    ev.target.closest('.field-item').querySelector('input[name=field_inline]').value = ev.target.checked ? '1' : '0';
+});
+renumber();
+
+// ── 預覽 ──
+const V = data.vars, MENTION = data.names;
+const OPEN = '', CLOSE = '';
+const sub = text => (text || '').replace(/\{[a-z_]+\}/g, m => m in MENTION ? OPEN + MENTION[m] + CLOSE : (m in V ? V[m] : m));
+const url = text => { const u = sub(text).trim(); return /^https?:\/\/\S+$/.test(u) ? u : ''; };
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+const img = (src, cls) => { const i = el('img', cls); i.src = src; i.alt = ''; return i; };
+function rich(node, text) {
+  for (const part of sub(text).split(/(\*\*[^*]+?\*\*)/)) {
+    let target = node, s = part;
+    if (/^\*\*[^*]+?\*\*$/.test(part)) { target = el('strong'); node.append(target); s = part.slice(2, -2); }
+    for (const seg of s.split(new RegExp('(' + OPEN + '[^' + CLOSE + ']*' + CLOSE + ')'))) {
+      if (seg.startsWith(OPEN)) target.append(el('span', 'mention', seg.slice(1, -1)));
+      else if (seg) target.append(seg);
+    }
+  }
+  return node;
+}
+const now = () => '今天 ' + new Date().toLocaleTimeString('zh-TW', {hour: 'numeric', minute: '2-digit'});
+
+function buildEmbed() {
+  const title = sub(val('f_title')).trim(), desc = val('f_description').trim();
+  const author = sub(val('f_author_name')).trim(), footer = sub(val('f_footer_text')).trim();
+  const thumb = url(val('f_thumbnail')), image = url(val('f_image')), footIcon = url(val('f_footer_icon'));
+  const items = [...fields.querySelectorAll('.field-item')].map(f => ({
+    name: f.querySelector('[name=field_name]').value.trim(), value: f.querySelector('[name=field_value]').value.trim(),
+    inline: f.querySelector('.inline-toggle').checked })).filter(f => f.name || f.value);
+  if (!(title || desc || author || footer || thumb || image || items.length)) return null;
+
+  const box = el('div', 'dc-embed');
+  box.style.borderLeftColor = val('f_color') || 'var(--dc-embed-border)';
+  const main = el('div', 'dc-embed-main');
+  if (author) {
+    const row = el('div', 'dc-author'), ai = url(val('f_author_icon'));
+    if (ai) row.append(img(ai, 'dc-author-icon'));
+    row.append(el('span', url(val('f_author_url')) ? 'dc-link' : '', author));
+    main.append(row);
+  }
+  if (title) main.append(el('div', 'dc-title' + (url(val('f_url')) ? ' dc-link' : ''), title));
+  if (desc) main.append(rich(el('div', 'dc-desc'), desc));
+  if (items.length) {
+    const grid = el('div', 'dc-fields');
+    for (const f of items) {
+      const cell = el('div', 'dc-field' + (f.inline ? ' inline' : ''));
+      cell.append(rich(el('div', 'dc-field-name'), f.name || '​'), rich(el('div', 'dc-field-value'), f.value || '​'));
+      grid.append(cell);
+    }
+    main.append(grid);
+  }
+  if (image) main.append(img(image, 'dc-image'));
+  const ts = $('f_timestamp').checked;
+  if (footer || footIcon || ts) {
+    const row = el('div', 'dc-footer');
+    if (footIcon) row.append(img(footIcon, 'dc-footer-icon'));
+    row.append(el('span', '', [footer, ts ? now() : ''].filter(Boolean).join(' • ')));
+    main.append(row);
+  }
+  box.append(main);
+  if (thumb) box.append(img(thumb, 'dc-thumb'));
+  return box;
+}
+
+function render() {
+  const root = $('dc-preview'); root.textContent = '';
+  const msg = el('div', 'dc-msg');
+  msg.append(img(data.bot.avatar, 'avatar dc-avatar'));
+  const body = el('div', 'dc-body');
+  const head = el('div', 'dc-head');
+  head.append(el('span', 'dc-name', data.bot.name), el('span', 'bot-tag', 'APP'), el('span', 'dc-time', now()));
+  body.append(head);
+  const content = val('f_content').trim();
+  if (content) body.append(rich(el('div', 'dc-content'), content));
+  const embed = embedOn.checked ? buildEmbed() : null;
+  if (embed) body.append(embed);
+  if (!content && !embed) body.append(el('div', 'dc-empty', '（沒有內容，這則訊息不會發送）'));
+  msg.append(body); root.append(msg);
+}
+form.addEventListener('input', render);
+form.addEventListener('change', render);
+setColor(val('f_color'));  // 會順便畫出第一次的預覽
+})();
 """

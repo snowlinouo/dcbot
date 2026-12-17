@@ -1,112 +1,218 @@
-# 反應複誦 Bot
+# dcbot
 
-成員在訊息上按 ➕ 反應 → Bot 用該成員的**伺服器頭像與伺服器暱稱**（透過 Webhook）把那則訊息的文字再發一次。
+一個 Discord 機器人，附有可以用 Discord 帳號登入的網頁後台。
 
-另外還有新成員歡迎詞，以及可用 Discord 帳號登入的網頁後台。
+| 功能 | 說明 |
+|---|---|
+| **反應複誦** | 成員在訊息上按 ➕，Bot 會用該成員的伺服器頭像與暱稱，把那則訊息再發一次 |
+| **成員異動訊息** | 成員加入、離開、被禁言、踢出、停權時自動發送訊息，可附加 Embed 卡片；也能私訊新成員 |
+| **管理指令** | `/禁言`、`/解除禁言`、`/踢出`、`/停權`、`/解除停權` |
+| **網頁後台** | 用 Discord 登入，管理以上所有設定，還能分別開關每個斜線指令 |
 
-## 一、建立 Bot（Discord Developer Portal）
+## 目錄
+
+1. [快速開始](#一快速開始)
+2. [功能說明](#二功能說明)
+3. [斜線指令一覽](#三斜線指令一覽)
+4. [網頁後台](#四網頁後台)
+5. [用自己的網域對外開放（Cloudflare Tunnel）](#五用自己的網域對外開放cloudflare-tunnel)
+6. [設定檔](#六設定檔)
+7. [專案結構](#七專案結構)
+8. [疑難排解](#八疑難排解)
+
+---
+
+## 一、快速開始
+
+### 1. 建立 Bot（Discord Developer Portal）
 
 1. 到 https://discord.com/developers/applications → **New Application**
 2. 左側 **Bot**：
-   - 按 **Reset Token** 複製 Token（之後填進 `.env`）
-   - 往下開啟 **Privileged Gateway Intents** 中的
-     - ✅ **SERVER MEMBERS INTENT**
-     - ✅ **MESSAGE CONTENT INTENT**
+   - 按 **Reset Token**，複製 Token（等一下填進 `.env`）
+   - 往下開啟 **Privileged Gateway Intents** 的
+     - ✅ **SERVER MEMBERS INTENT**（成員加入 / 離開）
+     - ✅ **MESSAGE CONTENT INTENT**（讀取要複誦的訊息）
 3. 左側 **OAuth2 → URL Generator**：
-   - Scopes：勾 `bot`
-   - Bot Permissions：勾
-     - View Channels（檢視頻道）
-     - Read Message History（讀取訊息歷史）
-     - Manage Webhooks（管理 Webhook）
-     - Send Messages（傳送訊息，用於歡迎詞）
-     - Send Messages in Threads（在討論串中傳送訊息，若要支援討論串）
-   - 複製產生的網址，用瀏覽器開啟，把 Bot 邀請到伺服器
+   - Scopes：勾 `bot`、`applications.commands`
+   - Bot Permissions：勾下表的權限
+   - 用瀏覽器打開產生的網址，把 Bot 邀請到伺服器
 
-## 二、設定與啟動（Windows）
+| 權限 | 用途 |
+|---|---|
+| View Channels（檢視頻道） | 基本 |
+| Send Messages（傳送訊息） | 成員異動訊息 |
+| Embed Links（嵌入連結） | Embed 卡片 |
+| Read Message History（讀取訊息歷史） | 反應複誦 |
+| Manage Webhooks（管理 Webhook） | 反應複誦 |
+| Send Messages in Threads（在討論串中傳送訊息） | 在討論串裡複誦 |
+| View Audit Log（檢視審核日誌） | 分辨「踢出」和「離開」、找出禁言 / 停權的執行者 |
+| Moderate Members（禁言成員） | `/禁言` |
+| Kick Members（踢出成員） | `/踢出` |
+| Ban Members（停權成員） | `/停權` |
+
+> Bot 已經在伺服器裡、之後才新增功能的話，不用重新邀請：到「伺服器設定 → 身分組」，在 Bot 的身分組勾上缺少的權限就好。
+> 網頁後台「所有伺服器」頁的「邀請 Bot」連結也已經包含上面全部的權限。
+
+### 2. 安裝與啟動（Windows）
 
 1. 安裝 Python 3.10 以上（安裝時勾選 *Add Python to PATH*）
-2. 把 `.env.example` 複製一份改名為 `.env`，填入 `DISCORD_TOKEN=你的Token`
+2. 把 `.env.example` 複製一份，改名為 `.env`，填入 `DISCORD_TOKEN=你的Token`
 3. 雙擊 `start.bat`（第一次會自動建立虛擬環境並安裝套件）
 
-看到 `已登入：...` 就代表成功。
+看到 `已登入：...` 就代表成功。斜線指令會在 Bot 上線時自動同步到每個伺服器。
 
-手動啟動方式：
-```
+手動啟動：
+
+```powershell
 pip install -r requirements.txt
 python bot.py
 ```
 
-## 三、設定選項（.env）
+---
 
-| 變數 | 說明 | 預設 |
-|---|---|---|
-| `TARGET_EMOJI` | 觸發的表情。自訂表情填名稱或 ID；留空 = 任何表情 | `➕` |
-| `ALLOWED_CHANNEL_IDS` | 只在這些頻道運作（逗號分隔 ID）；留空 = 全部 | 空 |
-| `DISCORD_CLIENT_SECRET` | 網頁後台用的 OAuth2 Client Secret；留空 = 不啟動網頁 | 空 |
-| `WEB_BASE_URL` | 網頁後台的網址 | `http://localhost:8080` |
-| `WEB_HOST` / `WEB_PORT` | 網頁後台監聽的位址 / 連接埠 | `127.0.0.1` / `8080` |
+## 二、功能說明
 
-> `TARGET_EMOJI`、`ALLOWED_CHANNEL_IDS` 是**預設值**；在網頁後台儲存過某個伺服器的設定後，那個伺服器就改用網頁上的設定。
+### 反應複誦
 
-> 頻道 ID：Discord 設定 → 進階 → 開啟「開發者模式」，再對頻道按右鍵 →「複製頻道 ID」。
+成員在訊息上按 ➕（可自訂），Bot 透過 Webhook，用**該成員的伺服器暱稱與伺服器頭像**（沒設定就用帳號本身的）把訊息的文字再發一次。
 
-## 四、新成員歡迎詞
+- 訊息沒有文字但有附件時，改送附件連結。
+- 複誦的訊息不會觸發任何 @ 提及。
+- 支援討論串、論壇、語音頻道的文字聊天。
+- 觸發的表情、運作的頻道、開關，可以在網頁後台的「**反應複誦**」頁設定（沒設定過的伺服器用 `.env` 的預設值）。
 
-新成員加入伺服器時，Bot 會在指定頻道發送歡迎詞。可以在網頁後台設定，或用斜線指令 `/歡迎`（限管理員），
-先在「動作」選要做什麼，Bot 會再用選單或按鈕帶你完成：
+### 成員異動訊息
 
-| `/歡迎` 的動作 | 說明 |
+成員有異動時，Bot 會在指定頻道自動發送訊息。在網頁後台的「**成員異動訊息**」頁設定。
+
+| 事件 | 什麼時候發送 |
 |---|---|
-| 設定歡迎詞 | 從選單選擇歡迎頻道，再跳出輸入視窗填寫歡迎詞（可換行），送出後自動啟用 |
+| 加入 | 有人加入伺服器 |
+| 離開 | 有人離開伺服器（被踢出或停權時改發對應的訊息，不會重複發送） |
+| 禁言 | 有人被禁言（`/禁言` 或 Discord 內建的禁言都算） |
+| 踢出 | 有人被踢出（需要 Bot 有「檢視審核日誌」權限，否則會被當成「離開」） |
+| 停權 | 有人被停權（`/停權` 或 Discord 內建的停權都算） |
+| 加入私訊 | 新成員加入時私訊給他本人（對方關閉了伺服器成員私訊就收不到） |
+
+每種事件各自可以設定：
+
+- 開關、發送頻道（加入私訊不需要）
+- 訊息文字（可以留空，只送 Embed）
+- **Embed 卡片**：顏色、作者（名稱、圖示、連結）、標題與標題連結、內容、自訂欄位（可並排、排序，最多 25 個）、右上角縮圖、大圖、頁尾（文字、圖示）、顯示發送時間
+
+頁面右邊有仿 Discord 的**即時預覽**；下方可以「儲存並發送測試」（用你自己當主角）或「換回預設內容」。
+
+**可用的變數**（點頁面上的標籤就能插入）：
+
+| 變數 | 換成 | 變數 | 換成 |
+|---|---|---|---|
+| `{user}` | 提及成員 | `{server}` | 伺服器名稱 |
+| `{user_display_name}` | 成員顯示名稱 | `{server_icon}` | 伺服器圖示網址 |
+| `{user_name}` | 使用者名稱 | `{member_count}` | 目前成員數 |
+| `{user_id}` | 成員 ID | `{moderator}` | 執行者（提及） |
+| `{user_avatar}` | 成員頭像網址 | `{moderator_name}` | 執行者名稱 |
+| `{reason}` | 原因 | `{duration}` | 禁言時長 |
+
+- `{moderator}`、`{moderator_name}`、`{reason}` 只用在禁言 / 踢出 / 停權；`{duration}` 只用在禁言。
+- 網址欄位（圖示、縮圖、大圖、連結）可以填 `{user_avatar}`、`{server_icon}`，或 `https://` 開頭的網址；不是網址的內容會被略過。
+- 訊息只會 @ 到主角本人，不會觸發 @everyone 或身分組。加入 / 離開不會對 Bot 帳號發送。
+
+### 管理指令
+
+| 指令 | 說明 |
+|---|---|
+| `/禁言 成員 時長 [原因]` | 禁言 60 秒～28 天 |
+| `/解除禁言 成員` | 解除禁言 |
+| `/踢出 成員 [原因]` | 踢出伺服器 |
+| `/停權 使用者 [刪除訊息] [原因]` | 停權，不在伺服器裡的人也可以；可一併刪除他最近 1 小時 / 24 小時 / 7 天的訊息 |
+| `/解除停權 使用者id` | 解除停權 |
+
+- 下指令的人和 Bot 都要有對應的權限（禁言成員 / 踢出成員 / 停權成員）。
+- 對方的身分組必須比你和 Bot 都低；也不能對伺服器擁有者或自己使用。不符合時 Bot 會說明原因。
+- 原因會寫進審核日誌，也會顯示在禁言 / 踢出 / 停權訊息的 `{reason}`；`{moderator}` 會顯示**真正下指令的人**，而不是 Bot。
+- 處分後是否要在頻道發送訊息，由「成員異動訊息」的設定決定。
+
+### `/歡迎`：用指令設定歡迎詞
+
+不想開網頁時，可以用 `/歡迎`（限管理員）快速設定「加入」訊息。先在「動作」選一項，Bot 會再用選單或按鈕帶你完成：
+
+| 動作 | 接下來 |
+|---|---|
+| 設定歡迎詞 | 從選單選頻道，再跳出輸入視窗填寫訊息文字（可換行），送出後自動啟用 |
 | 開啟／關閉 | 顯示目前狀態，按「啟用」或「停用」按鈕切換 |
-| 查看目前設定 | 顯示狀態、頻道與歡迎詞內容 |
-| 發送測試 | 以你自己當作新成員，實際在歡迎頻道發送一次 |
+| 查看目前設定 | 顯示狀態、頻道與訊息文字 |
+| 發送測試 | 用你自己當作新成員，在歡迎頻道實際發送一次 |
 
-歡迎詞中可使用的替換文字：
+Embed 卡片請到網頁後台編輯。
 
-| 文字 | 換成 |
+### Webhook 管理
+
+反應複誦是透過 Bot 建立的 Webhook 發送的。Webhook 被手動刪除或發送異常時，可以：
+
+- 網頁後台的「**Webhook 管理**」頁：查看 Bot 建立的 Webhook、清除快取、刪除單一或全部 Webhook
+- 指令 `/刪除webhook`（本頻道 / 整個伺服器）、`/清除webhook快取`（限管理員）
+
+刪除後，下次有人按反應時 Bot 會自動重新建立。
+
+---
+
+## 三、斜線指令一覽
+
+| 指令 | 說明 | 誰能用 |
+|---|---|---|
+| `/歡迎` | 設定「加入」訊息 | 管理員 |
+| `/禁言`、`/解除禁言` | 禁言 / 解除禁言 | 有「禁言成員」權限的人 |
+| `/踢出` | 踢出成員 | 有「踢出成員」權限的人 |
+| `/停權`、`/解除停權` | 停權 / 解除停權 | 有「停權成員」權限的人 |
+| `/刪除webhook` | 刪除 Bot 建立的 Webhook | 管理員 |
+| `/清除webhook快取` | 清除 Webhook 快取 | 管理員 |
+
+每個指令都可以在網頁後台的「**機器人設定**」頁分別關閉。關閉的指令會從**該伺服器**的指令列表中移除（其他伺服器不受影響）；
+關閉指令不會停掉功能本身，例如關掉 `/歡迎` 後，加入訊息仍會照網頁上的設定發送。
+
+---
+
+## 四、網頁後台
+
+用瀏覽器登入 Discord 帳號，就能管理 Bot 所在伺服器的設定。只有在該伺服器擁有「**管理伺服器**」或「**管理員**」權限的成員，
+才看得到、改得了那個伺服器；權限每次都以 Bot 看到的即時資料檢查。
+
+| 頁面 | 內容 |
 |---|---|
-| `{user}` | @提及新成員 |
-| `{name}` | 新成員名稱 |
-| `{server}` | 伺服器名稱 |
-| `{count}` | 目前成員數 |
+| 總覽 | 各功能的狀態 |
+| 成員異動訊息 | 6 種事件的訊息與 Embed 卡片、即時預覽 |
+| 反應複誦 | 開關、觸發表情、運作頻道 |
+| Webhook 管理 | 查看 / 刪除 Bot 建立的 Webhook、清除快取 |
+| 機器人設定 | 每個斜線指令的開關 |
 
-- 設定存在 `settings.json`，重開 Bot 也會保留；每個伺服器各自設定。也可以在網頁後台修改（見下一節）。
-- 需要 **SERVER MEMBERS INTENT**（上面步驟已開啟），Bot 在歡迎頻道需有「傳送訊息」權限。
-- 加入的是 Bot 時不會發送歡迎詞；歡迎詞只會 @ 到新成員本人，不會觸發 @everyone 或身分組。
-
-## 五、網頁後台
-
-用瀏覽器登入 Discord 帳號，就能管理 Bot 所在伺服器的設定（歡迎詞、反應複誦的表情與頻道）。
-只有在該伺服器擁有「**管理伺服器**」或「**管理員**」權限的成員才看得到、改得了那個伺服器。
-
-網頁跟 Bot 跑在同一個程式裡，啟動 Bot 就會一起啟動。設定步驟：
+網頁跟 Bot 跑在同一個程式裡，啟動 Bot 就會一起啟動。啟用步驟：
 
 1. Developer Portal → 你的應用程式 → **OAuth2**
    - **Client Secret**：按 Reset Secret，複製後填進 `.env` 的 `DISCORD_CLIENT_SECRET`
-   - **Redirects**：按 Add Redirect，填 `http://localhost:8080/callback`（= `WEB_BASE_URL` + `/callback`），記得按 Save
-2. 重新啟動 Bot，看到 `網頁後台已啟動：http://localhost:8080` 後用瀏覽器打開該網址
+   - **Redirects**：按 Add Redirect，填 `WEB_BASE_URL` 後面加上 `/callback`（預設是 `http://localhost:8080/callback`），記得按 Save
+2. 重新啟動 Bot，看到 `網頁後台已啟動：...` 後，用瀏覽器打開該網址
 3. 按「使用 Discord 登入」→ 選擇伺服器 → 修改設定 → 儲存
 
-說明：
-- 列表也會顯示你有管理權限、但 Bot 還沒加入的伺服器，點一下可以邀請 Bot。
+- 伺服器列表也會顯示你有管理權限、但 Bot 還沒加入的伺服器，點一下就能邀請 Bot。
+- 介面採用 Google 的 Material Design 3，會跟著系統自動切換淺色 / 深色。
 - 登入狀態存在記憶體裡，Bot 重開後要重新登入。
-- 預設只有執行 Bot 的這台電腦能打開網頁。要讓其他人從外面用網址連入，請看下一節。
+- 預設只有執行 Bot 的這台電腦打得開網頁。要讓其他人從外面用網址連入，請看下一節。
 
-## 六、用自己的網域對外開放（Cloudflare Tunnel）
+---
+
+## 五、用自己的網域對外開放（Cloudflare Tunnel）
 
 網域在 Cloudflare 的話，可以用免費的 **Cloudflare Tunnel** 讓 `https://bot.你的網域` 連到這台電腦上的網頁：
-不用開路由器的 port、不會公開家裡的 IP，HTTPS 憑證由 Cloudflare 自動處理。Bot 的程式不用改。
+不用開路由器的 port、不會公開家裡的 IP，HTTPS 憑證由 Cloudflare 自動處理，Bot 的程式也不用改。
 
 > Bot 和網頁仍然在這台電腦上執行，**電腦關機就會下線**。
 
 1. **建立 Tunnel**：Cloudflare 後台 → **Zero Trust** → **Networks** → **Tunnels** → **Create a tunnel**
    → 類型選 **Cloudflared** → 取個名字（例如 `dcbot`）
-2. **安裝連接程式**：環境選 **Windows**，照畫面下載安裝 cloudflared，再用「以系統管理員身分執行」的
-   PowerShell 貼上畫面給的 `cloudflared.exe service install ...` 指令。它會變成 Windows 服務，開機自動執行。
-   畫面下方顯示 **Connected** 就代表連上了。
-3. **設定網址**：下一步 **Public Hostname**（或 Tunnel 設定裡的 Published application routes）
-   - Subdomain：`bot`（可自訂）　Domain：選你的網域
+2. **安裝連接程式**：環境選 **Windows**，照畫面下載安裝 cloudflared，再用「以系統管理員身分執行」的 PowerShell
+   貼上畫面給的 `cloudflared.exe service install ...` 指令。它會變成 Windows 服務，開機自動執行；畫面下方顯示 **Connected** 就代表連上了。
+3. **設定網址**：在 **Public Hostname**（或 Tunnel 設定裡的 Published application routes）新增
+   - Subdomain：`bot`（可自訂）、Domain：選你的網域
    - Service：Type 選 **HTTP**，URL 填 **`127.0.0.1:8080`**
      （請填 `127.0.0.1` 而不是 `localhost`，避免 cloudflared 改用 IPv6 而連不上）
 4. **修改 `.env`**：
@@ -115,19 +221,83 @@ python bot.py
    WEB_HOST=127.0.0.1
    WEB_PORT=8080
    ```
-   `WEB_HOST` 維持 `127.0.0.1` 即可（只接受 cloudflared 從本機轉過來的連線，比較安全）。
+   `WEB_HOST` 維持 `127.0.0.1` 即可，只接受 cloudflared 從本機轉過來的連線，比較安全。
 5. **Discord Developer Portal** → OAuth2 → **Redirects** 加入 `https://bot.你的網域/callback`，按 Save。
 6. 重新啟動 Bot，打開 `https://bot.你的網域` 登入。
 
-疑難排解：
-- 打開網址出現 **502 / Bad gateway**：Bot 沒有在執行，或 `WEB_PORT` 和 Tunnel 設定的連接埠不一致。
-- 登入後出現 **redirect_uri 無效**：Developer Portal 的 Redirects 跟 `WEB_BASE_URL` + `/callback` 不完全一樣
-  （注意 `https`、子網域、結尾不要多一個 `/`）。
-- 任何人都打得開登入頁，但只有在伺服器擁有「管理伺服器」權限的帳號，才看得到、改得了該伺服器。
+任何人都打得開登入頁，但只有在伺服器擁有「管理伺服器」權限的帳號，才看得到、改得了該伺服器。
 
-## 說明
+---
 
-- 頭像與名稱使用成員的**伺服器個人檔案**（伺服器暱稱、伺服器頭像）；沒設定的話會用帳號本身的。
-- 複誦的訊息不會觸發任何 @ 提及。
-- 訊息沒有文字但有附件時，會改送附件連結。
-- 若出現「權限不足」的訊息，請確認 Bot 在該頻道有「管理 Webhook」權限。
+## 六、設定檔
+
+### `.env`（參考 `.env.example`）
+
+| 變數 | 說明 | 預設 |
+|---|---|---|
+| `DISCORD_TOKEN` | Bot Token（必填） | |
+| `TARGET_EMOJI` | 反應複誦的預設觸發表情；自訂表情填名稱或 ID；設成空白 = 任何表情 | `➕` |
+| `ALLOWED_CHANNEL_IDS` | 反應複誦預設只在這些頻道運作（逗號分隔 ID）；留空 = 所有頻道 | 空 |
+| `DISCORD_CLIENT_SECRET` | 網頁後台用的 OAuth2 Client Secret；留空 = 不啟動網頁 | 空 |
+| `DISCORD_CLIENT_ID` | 網頁後台用的應用程式 ID（選填，留空會自動使用 Bot 的） | 空 |
+| `WEB_BASE_URL` | 網頁後台的網址 | `http://localhost:8080` |
+| `WEB_HOST` / `WEB_PORT` | 網頁後台監聽的位址 / 連接埠 | `127.0.0.1` / `8080` |
+
+- `TARGET_EMOJI`、`ALLOWED_CHANNEL_IDS` 只是**預設值**；在網頁後台儲存過某個伺服器的反應複誦設定後，那個伺服器就改用網頁上的設定。
+- 頻道 ID：Discord 設定 → 進階 → 開啟「開發者模式」，再對頻道按右鍵 →「複製頻道 ID」。
+
+### `settings.json`
+
+網頁後台和 `/歡迎` 改的設定都存在這裡，每個伺服器各自一份，重開 Bot 也會保留。不需要手動編輯。
+
+- 舊版的 `welcome.json` 會在第一次啟動時自動搬過來。
+- 舊版的歡迎詞會自動變成「加入」訊息（保留原本的文字，Embed 先關閉）；舊的變數 `{name}`、`{count}` 也還能用。
+
+`.env`、`settings.json` 都已列在 `.gitignore`，不會被上傳到 GitHub。
+
+---
+
+## 七、專案結構
+
+```
+bot.py               進入點（python bot.py / start.bat 啟動）
+config.py            讀取 .env
+core/
+  client.py          Bot 本體：載入功能模組、同步斜線指令、啟動網頁後台
+  tree.py            斜線指令的共用處理（停用的指令、錯誤訊息）
+cogs/                各功能模組（discord.py 的 Cog）
+  echo.py            反應複誦、/刪除webhook、/清除webhook快取
+  members.py         成員異動訊息的事件偵測、/歡迎
+  moderation.py      /禁言、/解除禁言、/踢出、/停權、/解除停權
+member_events.py     成員異動訊息的變數、預設內容、Embed 產生與發送
+settings.py          讀寫 settings.json
+web.py               網頁後台
+start.bat            Windows 一鍵啟動
+```
+
+**新增一個功能**：在 `cogs/` 新增一個檔案，寫一個 `commands.Cog` 類別，最後加上
+
+```python
+async def setup(bot):
+    await bot.add_cog(你的類別(bot))
+```
+
+再把模組名稱（例如 `"cogs.你的檔名"`）加進 `core/client.py` 的 `EXTENSIONS`。裡面的斜線指令會自動同步到各伺服器，
+也會自動出現在網頁後台「機器人設定」的開關列表。
+
+---
+
+## 八、疑難排解
+
+| 狀況 | 怎麼辦 |
+|---|---|
+| 啟動時說找不到 `DISCORD_TOKEN` | 確認已把 `.env.example` 複製成 `.env` 並填入 Token |
+| 反應複誦沒反應 / 出現「權限不足」 | 確認 Bot 在該頻道有「管理 Webhook」「讀取訊息歷史」權限；網頁後台「反應複誦」頁確認有開啟、表情和頻道設定正確 |
+| 複誦的訊息馬上消失 | 可能被其他 Bot 或 AutoMod 刪除，Bot 的視窗紀錄會出現提示 |
+| 成員異動訊息沒發出來 | 確認該事件有開啟、有選頻道，且 Bot 在該頻道有「傳送訊息」「嵌入連結」權限 |
+| 被踢出卻發了「離開」、禁言沒有訊息 | Bot 缺少「檢視審核日誌」權限 |
+| 管理指令說「身分組不低於 Bot」 | 到「伺服器設定 → 身分組」把 Bot 的身分組拖到比對方高的位置 |
+| 新指令沒出現 / 關掉的指令還在 | Discord 用戶端可能要幾秒才更新，按 Ctrl+R 重新整理 |
+| 網頁打不開 | 確認 `.env` 有填 `DISCORD_CLIENT_SECRET`，且 Bot 的視窗有出現「網頁後台已啟動」 |
+| 登入時說 **redirect_uri 無效** | Developer Portal 的 Redirects 要跟 `WEB_BASE_URL` + `/callback` 完全一樣（注意 `https`、子網域、結尾不要多一個 `/`） |
+| 用自己的網域打開出現 **502 / Bad gateway** | Bot 沒有在執行，或 `WEB_PORT` 和 Tunnel 設定的連接埠不一致 |
