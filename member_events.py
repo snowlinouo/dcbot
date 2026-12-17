@@ -21,6 +21,7 @@
 """
 
 import copy
+import datetime
 import re
 
 import discord
@@ -37,21 +38,34 @@ EVENTS = [
 EVENT_NAMES = {key: name for key, name, _ in EVENTS}
 MOD_EVENTS = {"timeout", "kick", "ban"}
 
-# (變數, 說明)
-VARIABLES = [
-    ("{user}", "提及成員"),
-    ("{user_display_name}", "成員顯示名稱"),
+# (變數, 說明)：網頁後台每個輸入框的「插入可用參數」選單
+# 文字欄位（訊息文字、標題、內容、作者名稱、頁尾文字、自訂欄位）
+TEXT_VARIABLES = [
+    ("{user}", "標記成員"),
     ("{user_name}", "使用者名稱"),
-    ("{user_id}", "成員 ID"),
-    ("{user_avatar}", "成員頭像網址"),
+    ("{user_display_name}", "顯示名稱（有伺服器暱稱就用暱稱）"),
+    ("{user_id}", "使用者 ID"),
+    ("{user_created}", "帳號建立日期"),
     ("{server}", "伺服器名稱"),
-    ("{server_icon}", "伺服器圖示網址"),
-    ("{member_count}", "目前成員數"),
-    ("{moderator}", "執行者（提及）"),
-    ("{moderator_name}", "執行者名稱"),
-    ("{reason}", "原因"),
+    ("{member_count}", "目前成員人數"),
+    ("{reason}", "原因（禁言、踢出、停權）"),
+    ("{moderator}", "執行者（標記）"),
+    ("{moderator_name}", "執行者（名稱）"),
     ("{duration}", "禁言時長"),
 ]
+# 網址欄位（作者圖示與連結、標題連結、縮圖、大圖、頁尾圖示）
+URL_VARIABLES = [
+    ("{user_avatar}", "成員頭像網址"),
+    ("{server_icon}", "伺服器圖示網址"),
+]
+VARIABLES = TEXT_VARIABLES + URL_VARIABLES
+# Embed 中屬於網址的欄位
+URL_KEYS = {"author_icon", "author_url", "url", "thumbnail", "image", "footer_icon"}
+# 只在禁言 / 踢出 / 停權有意義的變數（{duration} 只用在禁言）
+MOD_VARIABLES = {"{reason}", "{moderator}", "{moderator_name}", "{duration}"}
+
+# {user_created} 的日期以台灣時間顯示
+LOCAL_TZ = datetime.timezone(datetime.timedelta(hours=8))
 
 COLORS = [("藍紫", "#5865F2"), ("淺藍", "#5DADEC"), ("綠", "#57F287"), ("黃", "#FEE75C"),
           ("紅", "#ED4245"), ("粉紅", "#EB459E"), ("橘", "#FF9900"), ("灰", "#99AAB5")]
@@ -143,6 +157,11 @@ def format_duration(seconds: float) -> str:
     return " ".join(p for p in parts if p) or "0 秒"
 
 
+def _date(dt: datetime.datetime) -> str:
+    d = dt.astimezone(LOCAL_TZ)
+    return f"{d.year} 年 {d.month} 月 {d.day} 日"
+
+
 def build_vars(user: discord.abc.User, guild: discord.Guild, *, moderator: discord.abc.User | None = None,
                reason: str | None = None, duration: str | None = None) -> dict[str, str]:
     count = guild.member_count or len(getattr(guild, "members", []))
@@ -151,6 +170,7 @@ def build_vars(user: discord.abc.User, guild: discord.Guild, *, moderator: disco
         "{user_display_name}": user.display_name,
         "{user_name}": user.name,
         "{user_id}": str(user.id),
+        "{user_created}": _date(user.created_at),
         "{user_avatar}": user.display_avatar.url,
         "{server}": guild.name,
         "{server_icon}": guild.icon.url if guild.icon else "",
@@ -239,5 +259,5 @@ async def send_event(destination: discord.abc.Messageable, cfg: dict, variables:
     return True
 
 
-HELP_TEXT = "可用的變數：" + "　".join(f"`{k}` {v}" for k, v in VARIABLES[:8])
+HELP_TEXT = "可用的變數：" + "　".join(f"`{k}` {v}" for k, v in TEXT_VARIABLES if k not in MOD_VARIABLES)
 

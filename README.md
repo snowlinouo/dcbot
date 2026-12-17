@@ -102,16 +102,20 @@ python bot.py
 
 頁面右邊有仿 Discord 的**即時預覽**；下方可以「儲存並發送測試」（用你自己當主角）或「換回預設內容」。
 
-**可用的變數**（點頁面上的標籤就能插入）：
+**可用的變數**：點選任一輸入框，下方會出現「插入可用參數」選單，點一下就會插入到游標位置（文字欄位的選單可以搜尋）。
+
+文字欄位（訊息文字、作者名稱、標題、內容、自訂欄位、頁尾文字）：
 
 | 變數 | 換成 | 變數 | 換成 |
 |---|---|---|---|
-| `{user}` | 提及成員 | `{server}` | 伺服器名稱 |
-| `{user_display_name}` | 成員顯示名稱 | `{server_icon}` | 伺服器圖示網址 |
-| `{user_name}` | 使用者名稱 | `{member_count}` | 目前成員數 |
-| `{user_id}` | 成員 ID | `{moderator}` | 執行者（提及） |
-| `{user_avatar}` | 成員頭像網址 | `{moderator_name}` | 執行者名稱 |
-| `{reason}` | 原因 | `{duration}` | 禁言時長 |
+| `{user}` | 標記成員 | `{server}` | 伺服器名稱 |
+| `{user_name}` | 使用者名稱 | `{member_count}` | 目前成員人數 |
+| `{user_display_name}` | 顯示名稱（有伺服器暱稱就用暱稱） | `{reason}` | 原因 |
+| `{user_id}` | 使用者 ID | `{moderator}` | 執行者（標記） |
+| `{user_created}` | 帳號建立日期（台灣時間） | `{moderator_name}` | 執行者（名稱） |
+| | | `{duration}` | 禁言時長 |
+
+網址欄位（作者圖示與連結、標題連結、縮圖、大圖、頁尾圖示）：`{user_avatar}` 成員頭像網址、`{server_icon}` 伺服器圖示網址。
 
 - `{moderator}`、`{moderator_name}`、`{reason}` 只用在禁言 / 踢出 / 停權；`{duration}` 只用在禁言。
 - 網址欄位（圖示、縮圖、大圖、連結）可以填 `{user_avatar}`、`{server_icon}`，或 `https://` 開頭的網址；不是網址的內容會被略過。

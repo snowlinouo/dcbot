@@ -106,8 +106,8 @@ def field_item_html(f: dict) -> str:
         <button type="button" class="icon-btn sm danger" data-remove title="移除" aria-label="移除">{icon("close")}</button>
       </div>
       <div class="grid-2">
-        <div class="field"><label>名稱</label><input type="text" class="var-target" name="field_name" value="{e(f.get("name") or "")}" maxlength="256"></div>
-        <div class="field"><label>內容</label><input type="text" class="var-target" name="field_value" value="{e(f.get("value") or "")}" maxlength="1024"></div>
+        <div class="field"><label>名稱</label><input type="text" class="var-target" data-vars="text" name="field_name" value="{e(f.get("name") or "")}" maxlength="256"></div>
+        <div class="field"><label>內容</label><input type="text" class="var-target" data-vars="text" name="field_value" value="{e(f.get("value") or "")}" maxlength="1024"></div>
       </div>
     </div>"""
 
@@ -491,31 +491,33 @@ class Dashboard:
             </div>"""
 
         def text_input(key: str, label: str, placeholder: str = "", maxlength: int = 256) -> str:
+            kind = "url" if key in member_events.URL_KEYS else "text"
             return (f'<div class="field"><label for="f_{key}">{label}</label>'
-                    f'<input type="text" class="var-target" id="f_{key}" name="{key}" value="{e(str(emb.get(key) or ""))}"'
-                    f' placeholder="{e(placeholder)}" maxlength="{maxlength}"></div>')
+                    f'<input type="text" class="var-target" data-vars="{kind}" id="f_{key}" name="{key}"'
+                    f' value="{e(str(emb.get(key) or ""))}" placeholder="{e(placeholder)}" maxlength="{maxlength}"'
+                    f' autocomplete="off"></div>')
 
-        url_ph = "https://…　或 {user_avatar}"
+        url_ph = "https://…"
         swatches = "".join(
             f'<button type="button" class="swatch" data-color="{c}" title="{n}" aria-label="{n}" style="background:{c}"></button>'
             for n, c in member_events.COLORS)
         color = emb.get("color") or ""
         field_items = "".join(field_item_html(f) for f in emb.get("fields") or [])
+
         def show_var(key: str) -> bool:
             if key == "{duration}":
                 return event == "timeout"
-            if key in ("{moderator}", "{moderator_name}", "{reason}"):
+            if key in member_events.MOD_VARIABLES:
                 return event in member_events.MOD_EVENTS
             return True
-
-        var_chips = "".join(
-            f'<button type="button" class="chip assist" data-insert="{k}" title="{e(v)}"><code>{k}</code>{e(v)}</button>'
-            for k, v in member_events.VARIABLES if show_var(k))
 
         sample = member_events.build_vars(member, guild, moderator=member, reason="（範例）洗版", duration="10 分鐘")
         preview_data = {
             "vars": sample,
             "names": {"{user}": "@" + member.display_name, "{moderator}": "@" + member.display_name},
+            # 每個輸入框的「插入可用參數」選單
+            "menu": {"text": [[k, v] for k, v in member_events.TEXT_VARIABLES if show_var(k)],
+                     "url": [[k, v] for k, v in member_events.URL_VARIABLES]},
             "bot": {"name": getattr(me, "display_name", "Bot"),
                     "avatar": me.display_avatar.url if hasattr(me, "display_avatar") else ""},
         }
@@ -545,11 +547,10 @@ class Dashboard:
               {channel_field}
               <div class="field">
                 <label for="f_content">訊息文字</label>
-                <textarea class="var-target" id="f_content" name="content" rows="3" maxlength="2000"
+                <textarea class="var-target" data-vars="text" id="f_content" name="content" rows="3" maxlength="2000"
                           placeholder="留空就只送 Embed">{e(cfg["content"] or "")}</textarea>
               </div>
-              <span class="helper flush">點一下插入變數（會插入到最後點選的欄位）</span>
-              <div class="chips">{var_chips}</div>
+              <span class="helper flush">點選任一輸入框，下方會出現可插入的參數，點一下就會插入到游標位置。</span>
             </section>
             <section class="card">
               <label class="switch-row">
@@ -573,7 +574,7 @@ class Dashboard:
                 <h3 class="sub-title">標題與內容</h3>
                 <div class="grid-2">{text_input("title", "標題")}{text_input("url", "標題連結", "https://…", 512)}</div>
                 <div class="field"><label for="f_description">內容</label>
-                  <textarea class="var-target" id="f_description" name="description" rows="4" maxlength="4096">{e(emb.get("description") or "")}</textarea></div>
+                  <textarea class="var-target" data-vars="text" id="f_description" name="description" rows="4" maxlength="4096">{e(emb.get("description") or "")}</textarea></div>
 
                 <h3 class="sub-title">欄位</h3>
                 <div id="fields">{field_items}</div>
@@ -1234,6 +1235,21 @@ textarea { resize:vertical; min-height:120px; }
 #embed-editor .sub-title:first-child { margin-top:16px; }
 .grid-2 { display:grid; grid-template-columns:1fr 1fr; gap:0 16px; }
 .helper.flush { margin:0 0 8px; }
+.var-menu { position:absolute; z-index:60; max-height:320px; display:flex; flex-direction:column; padding:8px 0;
+  border-radius:12px; background:var(--surface-container); color:var(--on-surface);
+  box-shadow:0 2px 6px 2px rgba(0,0,0,.15), 0 1px 2px rgba(0,0,0,.3); }
+.var-menu[hidden] { display:none; }
+.var-menu-head { display:flex; align-items:center; justify-content:space-between; padding:0 8px 4px 16px;
+  font-size:12px; line-height:16px; color:var(--on-surface-variant); }
+.var-menu .var-search { margin:0 12px 8px; width:auto; padding:8px 12px; font-size:14px; line-height:20px; }
+.var-menu .var-search[hidden] { display:none; }
+.var-list { overflow-y:auto; }
+.var-item { display:flex; flex-direction:column; align-items:flex-start; gap:2px; width:100%; padding:8px 16px;
+  border:0; background:none; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.var-item code { font-size:14px; font-weight:600; color:var(--on-surface); background:none; padding:0; }
+.var-item span { font-size:12px; line-height:16px; color:var(--on-surface-variant); }
+.var-item:hover, .var-item:focus-visible { background:color-mix(in srgb, var(--on-surface) 8%, transparent); outline:none; }
+.var-empty { padding:8px 16px; font-size:14px; color:var(--on-surface-variant); }
 .switch-row.compact { margin-top:4px; }
 .swatches { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
 .swatch { width:32px; height:32px; border-radius:50%; border:2px solid transparent; cursor:pointer; padding:0;
@@ -1348,13 +1364,93 @@ const data = JSON.parse(document.getElementById('preview-data').textContent);
 const $ = id => document.getElementById(id);
 const val = id => ($(id) || {}).value || '';
 
-// 插入變數到最後點選的欄位
-let lastTarget = $('f_content');
-form.addEventListener('focusin', ev => { if (ev.target.classList.contains('var-target')) lastTarget = ev.target; });
-document.querySelectorAll('[data-insert]').forEach(b => b.addEventListener('click', () => {
-  const t = lastTarget, end = t.selectionEnd ?? t.value.length;
-  t.setRangeText(b.dataset.insert, t.selectionStart ?? end, end, 'end'); t.focus(); render();
-}));
+// ── 插入可用參數：點選輸入框時在下方顯示選單，點選參數就插入到游標位置 ──
+const menu = document.createElement('div');
+menu.className = 'var-menu'; menu.hidden = true;
+menu.setAttribute('role', 'dialog'); menu.setAttribute('aria-label', '插入可用參數');
+menu.innerHTML = '<div class="var-menu-head"><span>插入可用參數</span>' +
+  '<button type="button" class="icon-btn sm" data-close aria-label="關閉"><span class="ms">close</span></button></div>' +
+  '<input type="text" class="var-search" placeholder="搜尋參數" aria-label="搜尋參數" autocomplete="off">' +
+  '<div class="var-list" role="listbox"></div>';
+document.body.append(menu);
+const search = menu.querySelector('.var-search'), list = menu.querySelector('.var-list');
+let target = null, closedFor = null;
+
+function fillList() {
+  const q = search.value.trim().toLowerCase();
+  list.replaceChildren();
+  for (const [key, desc] of data.menu[target.dataset.vars] || []) {
+    if (q && !key.toLowerCase().includes(q) && !desc.toLowerCase().includes(q)) continue;
+    const item = document.createElement('button');
+    item.type = 'button'; item.className = 'var-item'; item.setAttribute('role', 'option'); item.dataset.key = key;
+    const code = document.createElement('code'); code.textContent = key;
+    const span = document.createElement('span'); span.textContent = desc;
+    item.append(code, span); list.append(item);
+  }
+  if (!list.children.length) {
+    const none = document.createElement('div'); none.className = 'var-empty'; none.textContent = '找不到符合的參數';
+    list.append(none);
+  }
+}
+function place() {
+  const r = target.getBoundingClientRect();
+  menu.style.width = Math.max(r.width, 260) + 'px';
+  const left = Math.min(r.left, document.documentElement.clientWidth - menu.offsetWidth - 8);
+  menu.style.left = (Math.max(8, left) + scrollX) + 'px';
+  const below = r.bottom + 4, h = menu.offsetHeight;
+  const top = below + h > innerHeight - 8 && r.top - h - 4 > 8 ? r.top - h - 4 : below;
+  menu.style.top = (top + scrollY) + 'px';
+}
+function openMenu(t) {
+  if (target !== t) search.value = '';
+  target = t; closedFor = null;
+  search.hidden = t.dataset.vars === 'url';  // 網址參數只有兩個，不用搜尋
+  fillList(); menu.hidden = false; place();
+}
+function closeMenu() { menu.hidden = true; closedFor = target; }
+function insert(key) {
+  const t = target, end = t.selectionEnd ?? t.value.length;
+  t.focus(); t.setRangeText(key, t.selectionStart ?? end, end, 'end');
+  t.dispatchEvent(new Event('input', { bubbles: true }));
+  closeMenu();
+}
+form.addEventListener('focusin', ev => {
+  const t = ev.target.closest('.var-target');
+  if (t && t !== closedFor) openMenu(t);
+});
+form.addEventListener('click', ev => {  // 關掉之後再點一次同一個輸入框，可以重新打開
+  const t = ev.target.closest('.var-target');
+  if (t && menu.hidden) openMenu(t);
+});
+// 按住選單時不讓輸入框失去游標位置
+menu.addEventListener('mousedown', ev => { if (ev.target !== search) ev.preventDefault(); });
+menu.addEventListener('click', ev => {
+  const item = ev.target.closest('.var-item');
+  if (item) insert(item.dataset.key);
+  else if (ev.target.closest('[data-close]')) { closeMenu(); target.focus(); }
+});
+search.addEventListener('input', () => { fillList(); place(); });
+search.addEventListener('keydown', ev => {
+  if (ev.key === 'Enter') { ev.preventDefault(); const first = list.querySelector('.var-item'); if (first) insert(first.dataset.key); }
+  if (ev.key === 'ArrowDown') { ev.preventDefault(); list.querySelector('.var-item')?.focus(); }
+});
+list.addEventListener('keydown', ev => {
+  const items = [...list.querySelectorAll('.var-item')], i = items.indexOf(document.activeElement);
+  if (ev.key === 'ArrowDown') { ev.preventDefault(); items[Math.min(i + 1, items.length - 1)]?.focus(); }
+  if (ev.key === 'ArrowUp') { ev.preventDefault(); (i > 0 ? items[i - 1] : search.hidden ? items[0] : search).focus(); }
+});
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && !menu.hidden) { closeMenu(); target.focus(); }
+});
+// 點到輸入框和選單以外的地方，或游標移到其他欄位時關閉
+document.addEventListener('focusin', ev => {
+  if (!menu.hidden && !menu.contains(ev.target) && !ev.target.closest?.('.var-target')) menu.hidden = true;
+});
+document.addEventListener('mousedown', ev => {
+  if (!menu.hidden && !menu.contains(ev.target) && ev.target !== target) menu.hidden = true;
+});
+addEventListener('resize', () => { if (!menu.hidden) place(); });
+addEventListener('scroll', () => { if (!menu.hidden) place(); }, { passive: true });
 
 // Embed 開關
 const embedOn = $('f_embed_enabled'), editor = $('embed-editor');
