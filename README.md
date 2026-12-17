@@ -90,8 +90,39 @@ python bot.py
 說明：
 - 列表也會顯示你有管理權限、但 Bot 還沒加入的伺服器，點一下可以邀請 Bot。
 - 登入狀態存在記憶體裡，Bot 重開後要重新登入。
-- 預設只有執行 Bot 的這台電腦能打開網頁。若要讓其他人從外面連入，需把 `WEB_HOST` 改成 `0.0.0.0`、
-  `WEB_BASE_URL` 改成對外的網址（並在 Redirects 加上對應的 `/callback`），建議放在 HTTPS（例如反向代理）後面。
+- 預設只有執行 Bot 的這台電腦能打開網頁。要讓其他人從外面用網址連入，請看下一節。
+
+## 六、用自己的網域對外開放（Cloudflare Tunnel）
+
+網域在 Cloudflare 的話，可以用免費的 **Cloudflare Tunnel** 讓 `https://bot.你的網域` 連到這台電腦上的網頁：
+不用開路由器的 port、不會公開家裡的 IP，HTTPS 憑證由 Cloudflare 自動處理。Bot 的程式不用改。
+
+> Bot 和網頁仍然在這台電腦上執行，**電腦關機就會下線**。
+
+1. **建立 Tunnel**：Cloudflare 後台 → **Zero Trust** → **Networks** → **Tunnels** → **Create a tunnel**
+   → 類型選 **Cloudflared** → 取個名字（例如 `dcbot`）
+2. **安裝連接程式**：環境選 **Windows**，照畫面下載安裝 cloudflared，再用「以系統管理員身分執行」的
+   PowerShell 貼上畫面給的 `cloudflared.exe service install ...` 指令。它會變成 Windows 服務，開機自動執行。
+   畫面下方顯示 **Connected** 就代表連上了。
+3. **設定網址**：下一步 **Public Hostname**（或 Tunnel 設定裡的 Published application routes）
+   - Subdomain：`bot`（可自訂）　Domain：選你的網域
+   - Service：Type 選 **HTTP**，URL 填 **`127.0.0.1:8080`**
+     （請填 `127.0.0.1` 而不是 `localhost`，避免 cloudflared 改用 IPv6 而連不上）
+4. **修改 `.env`**：
+   ```
+   WEB_BASE_URL=https://bot.你的網域
+   WEB_HOST=127.0.0.1
+   WEB_PORT=8080
+   ```
+   `WEB_HOST` 維持 `127.0.0.1` 即可（只接受 cloudflared 從本機轉過來的連線，比較安全）。
+5. **Discord Developer Portal** → OAuth2 → **Redirects** 加入 `https://bot.你的網域/callback`，按 Save。
+6. 重新啟動 Bot，打開 `https://bot.你的網域` 登入。
+
+疑難排解：
+- 打開網址出現 **502 / Bad gateway**：Bot 沒有在執行，或 `WEB_PORT` 和 Tunnel 設定的連接埠不一致。
+- 登入後出現 **redirect_uri 無效**：Developer Portal 的 Redirects 跟 `WEB_BASE_URL` + `/callback` 不完全一樣
+  （注意 `https`、子網域、結尾不要多一個 `/`）。
+- 任何人都打得開登入頁，但只有在伺服器擁有「管理伺服器」權限的帳號，才看得到、改得了該伺服器。
 
 ## 說明
 
