@@ -3,3 +3,4 @@ settings.json
 settings.tmp
 welcome.json
 welcome.tmp
+__pycache__/

@@ -5,7 +5,7 @@
 {
   "123456789012345678": {
     "welcome": {"enabled": true, "channel_id": 123, "message": "歡迎 {user}！"},
-    "echo":    {"emoji": "➕", "channel_ids": [123, 456]}
+    "echo":    {"enabled": true, "emoji": "➕", "channel_ids": [123, 456]}
   }
 }
 
@@ -84,6 +84,6 @@ def get_echo(guild_id: int) -> dict | None:
     return _data.get(str(guild_id), {}).get("echo")
 
 
-def set_echo(guild_id: int, *, emoji: str, channel_ids: list[int]) -> None:
-    _data.setdefault(str(guild_id), {})["echo"] = {"emoji": emoji, "channel_ids": channel_ids}
+def set_echo(guild_id: int, *, emoji: str, channel_ids: list[int], enabled: bool = True) -> None:
+    _data.setdefault(str(guild_id), {})["echo"] = {"enabled": enabled, "emoji": emoji, "channel_ids": channel_ids}
     save()

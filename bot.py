@@ -64,12 +64,12 @@ _webhook_cache: dict[int, discord.Webhook] = {}
 _webhook_locks: dict[int, asyncio.Lock] = {}
 
 
-def echo_config(guild_id: int) -> tuple[str, set[int]]:
-    """這個伺服器的（觸發表情, 允許頻道）；網頁後台沒設定過就用 .env 的值。"""
+def echo_config(guild_id: int) -> tuple[bool, str, set[int]]:
+    """這個伺服器的（是否啟用, 觸發表情, 允許頻道）；網頁後台沒設定過就用 .env 的值。"""
     cfg = settings.get_echo(guild_id)
     if cfg is None:
-        return TARGET_EMOJI, ALLOWED_CHANNEL_IDS
-    return cfg.get("emoji", ""), set(cfg.get("channel_ids", []))
+        return True, TARGET_EMOJI, ALLOWED_CHANNEL_IDS
+    return cfg.get("enabled", True), cfg.get("emoji", ""), set(cfg.get("channel_ids", []))
 
 
 def emoji_matches(emoji: discord.PartialEmoji, target: str) -> bool:
@@ -375,8 +375,8 @@ async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
     member: discord.Member = payload.member
     if member.bot:
         return
-    target_emoji, allowed_channels = echo_config(payload.guild_id)
-    if not emoji_matches(payload.emoji, target_emoji):
+    enabled, target_emoji, allowed_channels = echo_config(payload.guild_id)
+    if not enabled or not emoji_matches(payload.emoji, target_emoji):
         return
 
     channel = client.get_channel(payload.channel_id)
@@ -474,6 +474,7 @@ async def setup_hook():
         base_url=WEB_BASE_URL,
         default_emoji=TARGET_EMOJI,
         default_channels=ALLOWED_CHANNEL_IDS,
+        webhook_cache=_webhook_cache,
     )
     try:
         await start_dashboard(dashboard, WEB_HOST, WEB_PORT)
