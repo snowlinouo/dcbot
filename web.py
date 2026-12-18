@@ -11,15 +11,17 @@
 import html
 import json
 import logging
+import re
 import secrets
 import time
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import aiohttp
 import discord
 from aiohttp import web
 
 import member_events
+import music_sources as ms
 import settings
 
 log = logging.getLogger("dcbot")
@@ -52,9 +54,11 @@ SECTIONS = [
     ("", "dashboard", "總覽", ""),
     ("members", "group", "成員異動訊息", "成員加入、離開、被禁言、踢出、停權時自動發送訊息，可附加 Embed 卡片。"),
     ("echo", "add_reaction", "反應複誦", "成員對訊息按指定表情時，Bot 用該成員的頭像與暱稱把訊息再發一次。"),
+    ("music", "music_note", "音樂", "查看和控制正在播放的音樂與播放佇列，也可以直接搜尋歌曲點播。"),
     ("webhooks", "webhook", "Webhook 管理", "反應複誦是透過 Webhook 發送訊息的。可以在這裡刪除 Bot 建立的 Webhook 或清除快取。"),
     ("bot", "settings", "機器人設定", "設定這個伺服器可以使用哪些斜線指令。"),
 ]
+SECTION_DESC = {key: desc for key, _, _, desc in SECTIONS}
 
 # 各頁面完成動作後顯示的提示（Snackbar）
 NOTICES = {
@@ -70,6 +74,9 @@ NOTICES = {
     "deleted": "已刪除 {n} 個 Webhook，之後有人按反應時 Bot 會自動重新建立",
     "cache_cleared": "已清除 {n} 筆 Webhook 快取",
     "no_perm": "Bot 缺少「管理 Webhook」權限",
+    "feature_on": "已啟用「{n}」",
+    "feature_off": "已停用「{n}」，各項設定都會保留，重新啟用就會恢復",
+    "pick_event": "請先開啟至少一種訊息（選一個分頁，勾選「啟用」並選擇發送頻道後儲存）",
     "commands_saved": "指令設定已儲存，Discord 的指令列表已更新（用戶端可能要幾秒才會刷新）",
     "sync_failed": "設定已儲存，但更新 Discord 指令列表失敗，請稍後再儲存一次",
 }
@@ -112,6 +119,46 @@ def field_item_html(f: dict) -> str:
         <div class="field"><label>內容</label><input type="text" class="var-target" data-vars="text" name="field_value" value="{e(f.get("value") or "")}" maxlength="1024"></div>
       </div>
     </div>"""
+
+
+BOT_JS = """
+// 機器人設定：整組開關 ↔ 組內各指令開關同步，並更新「已啟用 n / m」
+document.querySelectorAll('.cmd-group').forEach(group => {
+  const master = group.querySelector('.group-switch');
+  const items = [...group.querySelectorAll('input[name="enabled"]')];
+  const count = group.querySelector('.cmd-group-count');
+  const update = () => {
+    const on = items.filter(i => i.checked).length;
+    master.checked = on === items.length;
+    master.indeterminate = on > 0 && on < items.length;
+    count.textContent = `已啟用 ${on} / ${items.length} 個指令`;
+  };
+  master.addEventListener('change', () => { items.forEach(i => { i.checked = master.checked; }); update(); });
+  items.forEach(i => i.addEventListener('change', update));
+  update();
+});
+
+// 摺疊：預設收合，展開狀態記在瀏覽器（localStorage）
+const OPEN_KEY = 'dcbot.cmdGroupsOpen';
+const loadOpen = () => { try { return new Set(JSON.parse(localStorage.getItem(OPEN_KEY)) || []); } catch { return new Set(); } };
+const openGroups = loadOpen();
+const setOpen = (group, open, save = true) => {
+  group.classList.toggle('collapsed', !open);
+  group.querySelector('.cmd-group-toggle').setAttribute('aria-expanded', open);
+  if (!save) return;
+  open ? openGroups.add(group.dataset.group) : openGroups.delete(group.dataset.group);
+  try { localStorage.setItem(OPEN_KEY, JSON.stringify([...openGroups])); } catch {}
+};
+document.querySelectorAll('.cmd-group').forEach(group => {
+  setOpen(group, openGroups.has(group.dataset.group), false);
+  group.querySelector('.cmd-group-toggle').addEventListener('click', () =>
+    setOpen(group, group.classList.contains('collapsed')));
+});
+document.getElementById('cmd-expand-all')?.addEventListener('click', () =>
+  document.querySelectorAll('.cmd-group').forEach(g => setOpen(g, true)));
+document.getElementById('cmd-collapse-all')?.addEventListener('click', () =>
+  document.querySelectorAll('.cmd-group').forEach(g => setOpen(g, false)));
+"""
 
 
 class Dashboard:
@@ -248,7 +295,7 @@ class Dashboard:
 <title>{e(title)} · 機器人後台</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Roboto+Mono:wght@400;700&family=Noto+Sans+TC:wght@400;500;700&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Sans+JP:wght@400;500;700&family=Noto+Sans+KR:wght@400;500;700&display=swap">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,400,0..1,0&display=block">
 <style>{CSS}</style>
 </head>
@@ -277,7 +324,7 @@ class Dashboard:
         nav_items = "".join(
             f'<a class="nav-item{" active" if key == section else ""}" href="/guild/{guild.id}{"/" + key if key else ""}">'
             f'{icon(ic)}<span>{e(label)}</span></a>'
-            + ('<div class="nav-label">工具</div>' if key == "echo" else "")
+            + ('<div class="nav-label">工具</div>' if key == "music" else "")
             for key, ic, label, _ in SECTIONS)
         drawer = f"""
         <nav class="drawer" aria-label="功能列表">
@@ -297,7 +344,8 @@ class Dashboard:
         </nav>"""
         title = next(label for key, _, label, _ in SECTIONS if key == section)
         n = request.query.get("n", "")
-        notice = NOTICES.get(request.query.get("msg", ""), "").replace("{n}", n if n.isdigit() else "")
+        allowed = n.isdigit() or n in {label for _, _, label, _ in SECTIONS}  # 只接受數字或功能名稱
+        notice = NOTICES.get(request.query.get("msg", ""), "").replace("{n}", n if allowed else "")
         return self.page(f"{title} · {guild.name}", body, sess, drawer=drawer, notice=notice, extra_js=extra_js)
 
     # ───────────── 登入 / 登出 / 伺服器列表 ─────────────
@@ -409,13 +457,19 @@ class Dashboard:
         guild, _ = await self.manageable_guild(request, sess)
 
         on_events = [n for k, n, _ in member_events.EVENTS if settings.get_event(guild.id, k)["enabled"]]
-        m_detail = f"已開啟：{'、'.join(on_events)}" if on_events else "還沒開啟任何訊息"
+        members_master = settings.get_feature(guild.id, "members")
+        if not on_events:
+            m_detail = "還沒開啟任何訊息"
+        elif not members_master:
+            m_detail = f"已暫停（保留設定：{'、'.join(on_events)}）"
+        else:
+            m_detail = f"已開啟：{'、'.join(on_events)}"
 
         echo_on, emoji, channels = self.echo_effective(guild.id)
         echo_detail = f"觸發表情：{e(emoji) if emoji else '任何表情'}　·　{f'{len(channels)} 個頻道' if channels else '所有頻道'}"
 
         status = {
-            "members": (bool(on_events), e(m_detail)),
+            "members": (bool(on_events) and members_master, e(m_detail)),
             "echo": (echo_on, echo_detail),
         }
         cards = ""
@@ -423,8 +477,17 @@ class Dashboard:
             if key not in status:
                 continue
             on, detail = status[key]
-            chip = (f'<span class="chip status on">{icon("check_circle")}已啟用</span>' if on
-                    else f'<span class="chip status">{icon("radio_button_unchecked")}未啟用</span>')
+            # 點狀態標籤就能切換啟用 / 停用
+            chip = f"""
+              <form method="post" action="/guild/{guild.id}/toggle/{key}" class="chip-form">
+                <input type="hidden" name="csrf" value="{sess["csrf"]}">
+                <button class="chip status toggle{" on" if on else ""}" aria-pressed="{"true" if on else "false"}"
+                        title="{"點擊停用" if on else "點擊啟用"}「{e(label)}」">
+                  {icon("check_circle" if on else "radio_button_unchecked")}
+                  <span class="label-on">{"已啟用" if on else "未啟用"}</span>
+                  <span class="label-hover">{"停用" if on else "啟用"}</span>
+                </button>
+              </form>"""
             cards += f"""
             <article class="card feature">
               <div class="feature-icon">{icon(ic)}</div>
@@ -444,6 +507,35 @@ class Dashboard:
         <h2 class="title-l section-gap">功能</h2>
         <div class="grid features">{cards}</div>"""
         return await self.guild_page(request, sess, guild, "", body)
+
+    async def feature_toggle(self, request: web.Request) -> web.Response:
+        """總覽頁：點狀態標籤切換功能啟用 / 停用。"""
+        sess = self.require_session(request)
+        guild, member = await self.manageable_guild(request, sess)
+        self.check_csrf(sess, await request.post())
+        feature = request.match_info["feature"]
+        label = next((lbl for key, _, lbl, _ in SECTIONS if key == feature), feature)
+        back = f"/guild/{guild.id}"
+
+        if feature == "echo":
+            enabled, emoji, channels = self.echo_effective(guild.id)
+            settings.set_echo(guild.id, emoji=emoji, channel_ids=sorted(channels), enabled=not enabled)
+            now_on = not enabled
+        elif feature == "members":
+            any_event = any(settings.get_event(guild.id, k)["enabled"] for k, _, _ in member_events.EVENTS)
+            master = settings.get_feature(guild.id, "members")
+            if master and any_event:
+                settings.set_feature(guild.id, "members", False)
+                now_on = False
+            else:
+                settings.set_feature(guild.id, "members", True)
+                if not any_event:  # 還沒有任何訊息可以發 → 帶去設定頁
+                    raise web.HTTPFound(f"/guild/{guild.id}/members?msg=pick_event")
+                now_on = True
+        else:
+            raise web.HTTPNotFound()
+        log.info("%s 在網頁後台%s了 %s 的「%s」", member, "啟用" if now_on else "停用", guild.name, label)
+        raise web.HTTPFound(back + f"?msg={'feature_on' if now_on else 'feature_off'}&n={quote(label)}")
 
     # ───────────── 成員異動訊息 ─────────────
 
@@ -472,6 +564,11 @@ class Dashboard:
             for k, n, _ in member_events.EVENTS)
 
         warnings = ""
+        if not settings.get_feature(guild.id, "members"):
+            warnings += (f'<form method="post" action="/guild/{guild.id}/toggle/members" class="banner info">'
+                         f'<input type="hidden" name="csrf" value="{sess["csrf"]}">{icon("pause_circle")}'
+                         f'<span>成員異動訊息目前<b>已暫停</b>，以下設定都會保留，但不會發送任何訊息。</span>'
+                         f'<button class="btn tonal sm">{icon("play_arrow")}重新啟用</button></form>')
         perms = getattr(me, "guild_permissions", None)
         if event in ("kick", "timeout") and perms is not None and not perms.view_audit_log:
             warnings += (f'<div class="banner warn">{icon("warning")}<span>Bot 沒有「檢視審核日誌」權限，'
@@ -531,7 +628,7 @@ class Dashboard:
         <div class="page-head">
           <div class="head-icon">{icon("group")}</div>
           <div><h1 class="headline">成員異動訊息</h1>
-          <p class="supporting">{e(SECTIONS[1][3])}</p></div>
+          <p class="supporting">{e(SECTION_DESC["members"])}</p></div>
         </div>
         <nav class="tabs" aria-label="事件">{tabs}</nav>
         {warnings}
@@ -723,7 +820,7 @@ class Dashboard:
         <div class="page-head">
           <div class="head-icon">{icon("add_reaction")}</div>
           <div><h1 class="headline">反應複誦</h1>
-          <p class="supporting">{e(SECTIONS[2][3])}</p></div>
+          <p class="supporting">{e(SECTION_DESC["echo"])}</p></div>
         </div>
         <form method="post" action="/guild/{guild.id}/echo" id="echo-form">
           <input type="hidden" name="csrf" value="{sess["csrf"]}">
@@ -825,7 +922,7 @@ class Dashboard:
         <div class="page-head">
           <div class="head-icon">{icon("webhook")}</div>
           <div><h1 class="headline">Webhook 管理</h1>
-          <p class="supporting">{e(SECTIONS[3][3])}</p></div>
+          <p class="supporting">{e(SECTION_DESC["webhooks"])}</p></div>
         </div>
         {error}
         <section class="card">
@@ -893,18 +990,40 @@ class Dashboard:
         guild, _ = await self.manageable_guild(request, sess)
         disabled = settings.get_disabled_commands(guild.id)
 
+        groups: dict[str, list[dict]] = {}
+        for cmd in sorted(self.command_list(), key=lambda c: c.get("order", 99)):  # sorted 是穩定排序，組內保持原順序
+            groups.setdefault(cmd.get("category", "其他"), []).append(cmd)
         rows = ""
-        for cmd in self.command_list():
-            subs = "".join(f'<span class="sub-cmd">{e(sub)}</span>' for sub in cmd["subcommands"])
+        for category, cmds in groups.items():
+            items = ""
+            for cmd in cmds:
+                subs = "".join(f'<span class="sub-cmd">{e(sub)}</span>' for sub in cmd["subcommands"])
+                items += f"""
+                <label class="list-row cmd-row">
+                  <div class="list-icon slash">/</div>
+                  <div class="list-text"><div class="title-s">/{e(cmd["name"])}</div>
+                    <div class="body-s supporting">{e(cmd["description"])}</div>
+                    {f'<div class="sub-cmds">{subs}</div>' if subs else ""}</div>
+                  <input type="checkbox" class="switch" name="enabled" value="{e(cmd["name"])}" role="switch"
+                         aria-label="啟用 /{e(cmd["name"])}"{"" if cmd["name"] in disabled else " checked"}>
+                </label>"""
+            on = sum(c["name"] not in disabled for c in cmds)
+            list_id = f"cmd-group-{len(rows)}"
             rows += f"""
-            <label class="list-row cmd-row">
-              <div class="list-icon slash">/</div>
-              <div class="list-text"><div class="title-s">/{e(cmd["name"])}</div>
-                <div class="body-s supporting">{e(cmd["description"])}</div>
-                {f'<div class="sub-cmds">{subs}</div>' if subs else ""}</div>
-              <input type="checkbox" class="switch" name="enabled" value="{e(cmd["name"])}" role="switch"
-                     aria-label="啟用 /{e(cmd["name"])}"{"" if cmd["name"] in disabled else " checked"}>
-            </label>"""
+            <div class="cmd-group" data-group="{e(category)}">
+              <div class="cmd-group-head">
+                <button type="button" class="cmd-group-toggle" aria-expanded="true" aria-controls="{list_id}"
+                        title="展開／收合">
+                  <span class="cmd-group-icon">{icon(cmds[0].get("icon", "more_horiz"))}</span>
+                  <span class="cmd-group-text"><span class="title-s cmd-group-name">{e(category)}</span>
+                    <span class="body-s supporting cmd-group-count">已啟用 {on} / {len(cmds)} 個指令</span></span>
+                  {icon("expand_more", "cmd-group-chevron")}
+                </button>
+                <input type="checkbox" class="switch group-switch" role="switch" aria-label="整組開關：{e(category)}"
+                       title="整組開啟／關閉"{" checked" if on == len(cmds) else ""}>
+              </div>
+              <div class="list cmd-list" id="{list_id}">{items}</div>
+            </div>"""
         if not rows:
             rows = f'<div class="empty">{icon("inbox")}<span>沒有斜線指令</span></div>'
 
@@ -912,15 +1031,19 @@ class Dashboard:
         <div class="page-head">
           <div class="head-icon">{icon("settings")}</div>
           <div><h1 class="headline">機器人設定</h1>
-          <p class="supporting">{e(SECTIONS[4][3])}</p></div>
+          <p class="supporting">{e(SECTION_DESC["bot"])}</p></div>
         </div>
         <form method="post" action="/guild/{guild.id}/bot" id="bot-form">
           <input type="hidden" name="csrf" value="{sess["csrf"]}">
           <section class="card">
             <h2 class="title-m">斜線指令</h2>
-            <p class="body-m supporting">關閉的指令會從這個伺服器的指令列表中移除，其他伺服器不受影響。
-            這些指令原本就只有管理員看得到。</p>
-            <div class="list cmd-list">{rows}</div>
+            <p class="body-m supporting">依功能分類。關閉的指令會從這個伺服器的指令列表中移除，其他伺服器不受影響；
+            每個分類右邊的開關可以整組開啟或關閉，點分類名稱可以展開或收合。</p>
+            <div class="cmd-tools">
+              <button type="button" class="btn text sm" id="cmd-expand-all">{icon("unfold_more")}全部展開</button>
+              <button type="button" class="btn text sm" id="cmd-collapse-all">{icon("unfold_less")}全部收合</button>
+            </div>
+            {rows}
             <p class="body-s supporting note">{icon("info")}停用指令只會讓指令無法使用，功能本身不受影響。
             例如停用 /歡迎 後，新成員歡迎詞仍會照「新成員歡迎詞」頁的設定發送。</p>
           </section>
@@ -928,7 +1051,7 @@ class Dashboard:
         <div class="actions">
           <button class="btn filled" form="bot-form">{icon("save")}儲存設定</button>
         </div>"""
-        return await self.guild_page(request, sess, guild, "bot", body)
+        return await self.guild_page(request, sess, guild, "bot", body, BOT_JS)
 
     async def bot_save(self, request: web.Request) -> web.Response:
         sess = self.require_session(request)
@@ -946,6 +1069,189 @@ class Dashboard:
         log.info("%s 在網頁後台更新了 %s 的指令設定（停用：%s）", member, guild.name, "、".join(sorted(disabled)) or "無")
         ok = await self.sync_commands(guild) if self.sync_commands else True
         raise web.HTTPFound(f"/guild/{guild.id}/bot?msg={'commands_saved' if ok else 'sync_failed'}")
+
+    # ───────────── 音樂 ─────────────
+
+    @property
+    def music(self):
+        return self.client.get_cog("Music") if hasattr(self.client, "get_cog") else None
+
+    async def music_page(self, request: web.Request) -> web.Response:
+        sess = self.require_session(request)
+        guild, member = await self.manageable_guild(request, sess)
+        music = self.music
+
+        notice = ""
+        if music is None:
+            notice = f'<div class="banner warn">{icon("error")}<span>音樂功能沒有載入，請查看 Bot 的紀錄檔。</span></div>'
+        elif not music.ffmpeg:
+            notice = (f'<div class="banner warn">{icon("error")}<span>Bot 主機找不到 ffmpeg，暫時無法播放。'
+                      f'請安裝 ffmpeg 或在 .env 設定 FFMPEG_PATH。</span></div>')
+
+        me = guild.me
+        mine = member.voice.channel.id if member.voice and member.voice.channel else None
+        options = ""
+        for ch in [*guild.voice_channels, *guild.stage_channels]:
+            perms = ch.permissions_for(me)
+            if not ch.permissions_for(member).view_channel:
+                continue
+            ok = perms.connect and perms.speak
+            listeners = sum(not m.bot for m in ch.members)
+            label = f"{category_label(ch)}{ch.name}" + (f"（{listeners} 人）" if listeners else "") + ("" if ok else "（Bot 沒有權限）")
+            options += (f'<option value="{ch.id}"{" selected" if ch.id == mine else ""}'
+                        f'{"" if ok else " disabled"}>{e(label)}</option>')
+        if not mine:
+            options = '<option value="">選擇語音頻道…</option>' + options
+
+        body = f"""
+        <div class="page-head">
+          <div class="head-icon">{icon("music_note")}</div>
+          <div><h1 class="headline">音樂</h1>
+          <p class="supporting">{e(SECTION_DESC["music"])}</p></div>
+        </div>
+        {notice}
+        <div id="music" data-guild="{guild.id}" data-csrf="{sess["csrf"]}">
+          <section class="card now-card">
+            <div class="row-between">
+              <h2 class="title-m">正在播放</h2>
+              <span class="body-s supporting" id="np-channel"></span>
+            </div>
+            <div class="np-empty empty" id="np-empty">{icon("music_off")}<span>目前沒有在播放音樂。在下方搜尋歌曲，或在 Discord 用 <code>/播放</code> 點一首吧！</span></div>
+            <div class="np" id="np" hidden>
+              <a class="np-art" id="np-art" target="_blank" rel="noopener noreferrer"><img alt="" referrerpolicy="no-referrer">{icon("music_note", "np-art-icon")}</a>
+              <div class="np-main">
+                <a class="np-title" id="np-title" target="_blank" rel="noopener noreferrer"></a>
+                <div class="np-meta body-m supporting" id="np-meta"></div>
+                <div class="np-progress">
+                  <span class="body-s np-time" id="np-elapsed">0:00</span>
+                  <div class="seek" id="np-seek" role="slider" tabindex="0" aria-label="播放進度"
+                       aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" title="拖移或點擊調整進度（方向鍵 ±5 秒）">
+                    <div class="bar"><div class="bar-fill" id="np-bar"></div></div><div class="seek-thumb" id="np-thumb"></div>
+                  </div>
+                  <span class="body-s np-time" id="np-duration">0:00</span>
+                </div>
+                <div class="np-controls">
+                  <button type="button" class="icon-btn lg-ctl" data-act="loop" id="btn-loop" title="循環：關閉" aria-label="循環模式">{icon("repeat")}</button>
+                  <button type="button" class="icon-btn lg-ctl play" data-act="toggle" id="btn-play" title="暫停" aria-label="暫停／繼續">{icon("pause")}</button>
+                  <button type="button" class="icon-btn lg-ctl" data-act="skip" title="跳過" aria-label="跳過">{icon("skip_next")}</button>
+                  <button type="button" class="icon-btn lg-ctl danger" data-act="stop" title="停止並離開語音頻道" aria-label="停止"
+                          data-ask="確定要停止播放、清空佇列並讓 Bot 離開語音頻道嗎？">{icon("stop")}</button>
+                  <span class="spacer"></span>
+                  <label class="volume" title="音量">{icon("volume_up")}
+                    <input type="range" id="np-volume" min="1" max="200" step="1" value="20" aria-label="音量">
+                    <span class="volume-num"><input type="number" id="np-volume-num" min="1" max="200" step="1" value="20"
+                      inputmode="numeric" aria-label="音量（1～200）">%</span></label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2 class="title-m">點播</h2>
+            <form id="music-search" class="search-row" autocomplete="off">
+              <div class="field grow"><label for="q">歌曲</label>
+                <input type="text" id="q" maxlength="500" required placeholder="輸入關鍵字，或貼上 YouTube / Spotify / Bilibili 網址"></div>
+              <div class="field"><label for="platform">搜尋平台</label>
+                <select id="platform"><option value="youtube">YouTube</option><option value="bilibili">Bilibili</option></select></div>
+              <button class="btn filled" id="search-btn">{icon("search")}<span>搜尋</span></button>
+            </form>
+            <div class="field" id="voice-pick"><label for="voice">要加入的語音頻道（目前沒有在播放）</label>
+              <select id="voice">{options}</select>
+              <span class="helper">預設是你現在所在的語音頻道。點播通知會發在該語音頻道的文字聊天室。</span></div>
+            <div class="list results" id="results"></div>
+          </section>
+
+          <section class="card">
+            <div class="row-between">
+              <div><h2 class="title-m">播放佇列</h2>
+              <p class="body-m supporting" id="queue-info">佇列是空的</p></div>
+              <div class="queue-tools">
+                <button type="button" class="btn text sm" data-act="shuffle">{icon("shuffle")}隨機</button>
+                <button type="button" class="btn text sm danger" data-act="clear" data-ask="確定要清空整個佇列嗎？">{icon("clear_all")}清空</button>
+              </div>
+            </div>
+            <div class="list" id="queue"></div>
+          </section>
+        </div>"""
+        return await self.guild_page(request, sess, guild, "music", body, MUSIC_JS)
+
+    async def _music_request(self, request: web.Request, *, form: bool = True):
+        """音樂 API 共用：登入、權限、CSRF（放在 X-CSRF-Token 標頭）。"""
+        sess = self.require_session(request)
+        guild, member = await self.manageable_guild(request, sess)
+        if request.method == "POST":
+            if not secrets.compare_digest(request.headers.get("X-CSRF-Token", ""), sess["csrf"]):
+                raise web.HTTPForbidden(text="表單已過期，請重新整理頁面後再試一次。")
+        if self.music is None:
+            raise web.HTTPServiceUnavailable(text="音樂功能沒有載入。")
+        data = {}
+        if request.method == "POST":
+            try:
+                data = await request.json()
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                raise web.HTTPBadRequest(text="資料格式不正確。")
+            if not isinstance(data, dict):
+                raise web.HTTPBadRequest(text="資料格式不正確。")
+        return guild, member, data
+
+    @staticmethod
+    def plain(guild: discord.Guild, text: str) -> str:
+        """Discord 訊息格式 → 網頁純文字（<#頻道> 換成 #名稱、拿掉粗體等）。"""
+        def channel_name(m: re.Match) -> str:
+            ch = guild.get_channel(int(m.group(1)))
+            return f"#{ch.name}" if ch else "#未知頻道"
+        return discord.utils.remove_markdown(re.sub(r"<#(\d+)>", channel_name, text))
+
+    async def music_state(self, request: web.Request) -> web.Response:
+        guild, _, _ = await self._music_request(request)
+        return web.json_response(self.music.web_state(guild))
+
+    async def music_search(self, request: web.Request) -> web.Response:
+        guild, _, data = await self._music_request(request)
+        query = str(data.get("query", "")).strip()[:500]
+        platform = "bilibili" if data.get("platform") == "bilibili" else "youtube"
+        if not query:
+            return web.json_response({"ok": False, "error": "請輸入關鍵字。"})
+        try:
+            tracks = await ms.search_results(query, platform)
+        except ms.SourceError as err:
+            return web.json_response({"ok": False, "error": str(err)})
+        except Exception:
+            log.exception("網頁後台搜尋音樂失敗：%s", query)
+            return web.json_response({"ok": False, "error": "搜尋時發生錯誤，請稍後再試。"})
+        return web.json_response({"ok": True, "results": [
+            {"title": t.title, "url": t.url, "source": t.source, "duration": t.duration, "thumbnail": t.thumbnail}
+            for t in tracks]})
+
+    async def music_play(self, request: web.Request) -> web.Response:
+        from cogs.music import MusicError
+        guild, member, data = await self._music_request(request)
+        query = str(data.get("query", "")).strip()[:500]
+        platform = "bilibili" if data.get("platform") == "bilibili" else "youtube"
+        if not query:
+            return web.json_response({"ok": False, "error": "請輸入歌曲或網址。"})
+        channel = None
+        if str(data.get("channel", "")).isdigit():
+            channel = guild.get_channel(int(data["channel"]))
+            if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)) \
+                    or not channel.permissions_for(member).view_channel:
+                return web.json_response({"ok": False, "error": "找不到這個語音頻道。"})
+        try:
+            message = await self.music.web_play(guild, member, query, platform, bool(data.get("front")), channel)
+        except MusicError as err:
+            return web.json_response({"ok": False, "error": self.plain(guild, str(err))})
+        return web.json_response({"ok": True, "message": message, "state": self.music.web_state(guild)})
+
+    async def music_action(self, request: web.Request) -> web.Response:
+        from cogs.music import MusicError
+        guild, member, data = await self._music_request(request)
+        try:
+            message = await self.music.web_action(guild, member, str(data.get("action", "")), data.get("value"))
+        except MusicError as err:
+            return web.json_response({"ok": False, "error": self.plain(guild, str(err)),
+                                      "state": self.music.web_state(guild)})
+        log.info("%s 在網頁後台操作 %s 的音樂：%s", member, guild.name, message)
+        return web.json_response({"ok": True, "message": message, "state": self.music.web_state(guild)})
 
     def make_app(self) -> web.Application:
         app = web.Application()
@@ -965,8 +1271,14 @@ class Dashboard:
             web.get("/guild/{guild_id}/webhooks", self.webhooks_page),
             web.post("/guild/{guild_id}/webhooks/delete", self.webhooks_delete),
             web.post("/guild/{guild_id}/webhooks/clear-cache", self.webhooks_clear_cache),
+            web.get("/guild/{guild_id}/music", self.music_page),
+            web.get("/guild/{guild_id}/music/state", self.music_state),
+            web.post("/guild/{guild_id}/music/search", self.music_search),
+            web.post("/guild/{guild_id}/music/play", self.music_play),
+            web.post("/guild/{guild_id}/music/action", self.music_action),
             web.get("/guild/{guild_id}/bot", self.bot_page),
             web.post("/guild/{guild_id}/bot", self.bot_save),
+            web.post("/guild/{guild_id}/toggle/{feature}", self.feature_toggle),
         ])
         return app
 
@@ -1010,7 +1322,9 @@ CSS = """
 }
 * { box-sizing:border-box; }
 html, body { margin:0; }
-body { font-family:Roboto,"Noto Sans TC","Microsoft JhengHei",sans-serif; background:var(--surface); color:var(--on-surface);
+/* 字型：繁中優先；簡中、日文、韓文的字（例如歌名）用同系列的 Noto Sans 補上，避免混到系統字型。
+   Google Fonts 依 unicode-range 分段，頁面上有用到的字才會下載。 */
+body { font-family:Roboto,"Noto Sans TC","Noto Sans SC","Noto Sans JP","Noto Sans KR","Microsoft JhengHei",sans-serif; background:var(--surface); color:var(--on-surface);
        font-size:14px; line-height:20px; letter-spacing:.25px; -webkit-font-smoothing:antialiased; }
 a { color:inherit; }
 code { font-family:"Roboto Mono",Consolas,monospace; font-size:12px; }
@@ -1030,8 +1344,12 @@ code { font-family:"Roboto Mono",Consolas,monospace; font-size:12px; }
 .section-gap { margin-top:32px; }
 
 /* 頂部應用程式列 */
+/* 整個版面置中：頂端列的內容和下方版面對齊同一個寬度（--page-max） */
+:root { --page-max:1260px; }
+body:has(.two-col) { --page-max:1580px; }
 .topbar { position:sticky; top:0; z-index:10; height:64px; display:flex; align-items:center; justify-content:space-between;
-          padding:0 16px 0 20px; background:var(--surface); }
+          padding:0 max(16px, calc((100% - var(--page-max)) / 2 + 16px)) 0 max(20px, calc((100% - var(--page-max)) / 2 + 20px));
+          background:var(--surface); }
 .brand { display:flex; align-items:center; gap:12px; text-decoration:none; font-size:22px; line-height:28px; }
 .brand-icon { color:var(--primary); font-size:28px; }
 .topbar-user { display:flex; align-items:center; gap:8px; }
@@ -1041,7 +1359,7 @@ code { font-family:"Roboto Mono",Consolas,monospace; font-size:12px; }
 .user-name { font-weight:500; }
 
 /* 版面：左側導覽抽屜 + 內容 */
-.layout { display:flex; align-items:flex-start; }
+.layout { display:flex; align-items:flex-start; max-width:var(--page-max); margin:0 auto; }
 .drawer { position:sticky; top:64px; width:300px; flex-shrink:0; height:calc(100vh - 64px); overflow-y:auto; padding:12px; }
 .content { flex:1; min-width:0; max-width:960px; padding:8px 24px 48px; }
 .content.solo { margin:0 auto; padding-top:24px; }
@@ -1135,7 +1453,12 @@ code { font-family:"Roboto Mono",Consolas,monospace; font-size:12px; }
 .field:focus-within label { color:var(--primary); }
 select, textarea, input[type=text], .field input { display:block; width:100%; padding:14px 16px; font:inherit; font-size:16px; line-height:24px;
   color:var(--on-surface); background:transparent; border:1px solid var(--outline); border-radius:4px; outline:none; }
-select { background:var(--surface-container-low); }
+/* 下拉選單：拿掉瀏覽器內建的箭頭，換成和圖示一致的 Material 箭頭 */
+select { appearance:none; -webkit-appearance:none; cursor:pointer; padding-right:44px; background-color:var(--surface-container-low);
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%2346464f' d='M12 15.4 6.6 10l1.4-1.4 4 4 4-4 1.4 1.4z'/%3E%3C/svg%3E"); background-repeat:no-repeat; background-position:right 12px center; background-size:24px; }
+@media (prefers-color-scheme: dark) { select { background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23c6c5d0' d='M12 15.4 6.6 10l1.4-1.4 4 4 4-4 1.4 1.4z'/%3E%3C/svg%3E"); } }
+select:disabled { cursor:default; opacity:.6; }
+select option { background:var(--surface-container); color:var(--on-surface); }
 select:hover, textarea:hover, .field input:hover { border-color:var(--on-surface); }
 select:focus, textarea:focus, .field input:focus { border-color:var(--primary); box-shadow:inset 0 0 0 1px var(--primary); }
 textarea { resize:vertical; min-height:120px; }
@@ -1215,7 +1538,23 @@ textarea { resize:vertical; min-height:120px; }
 .sub-cmds { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; white-space:normal !important; }
 .sub-cmd { font-size:12px; line-height:16px; padding:4px 8px; border-radius:8px; border:1px solid var(--outline-variant);
            color:var(--on-surface-variant); }
-.cmd-list { margin-top:8px; }
+.cmd-list { margin-top:4px; }
+.cmd-group { border:1px solid var(--outline-variant); border-radius:12px; padding:4px 16px; margin-top:12px; }
+.cmd-group-head { display:flex; align-items:center; gap:12px; padding:8px 0; }
+.cmd-group:not(.collapsed) .cmd-group-head { border-bottom:1px solid var(--outline-variant); }
+.cmd-group-toggle { flex:1; min-width:0; display:flex; align-items:center; gap:12px; padding:6px 8px; margin-left:-8px;
+  border:0; border-radius:10px; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.cmd-group-toggle:hover { background:color-mix(in srgb, var(--on-surface) 6%, transparent); }
+.cmd-group-toggle:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+.cmd-group-name { display:block; }
+.cmd-group-chevron { color:var(--on-surface-variant); transition:transform .2s; }
+.cmd-group.collapsed .cmd-group-chevron { transform:rotate(-90deg); }
+.cmd-group.collapsed .cmd-list { display:none; }
+.cmd-tools { display:flex; gap:4px; justify-content:flex-end; margin-top:4px; }
+.cmd-group-icon { width:36px; height:36px; border-radius:10px; display:grid; place-items:center; flex:none;
+  background:var(--secondary-container); color:var(--on-secondary-container); }
+.cmd-group-text { flex:1; min-width:0; }
+.cmd-group .cmd-list .list-row:first-child { border-top:0; }
 .note { display:flex; gap:8px; align-items:flex-start; margin:16px 0 0; }
 .note .ms { font-size:16px; }
 
@@ -1230,6 +1569,17 @@ textarea { resize:vertical; min-height:120px; }
 .dot.on { background:#3ba55d; border-color:#3ba55d; }
 .banner { display:flex; gap:12px; align-items:flex-start; padding:12px 16px; border-radius:12px; margin-bottom:16px; }
 .banner.warn { background:var(--error-container); color:var(--on-error-container); }
+.banner.info { align-items:center; background:var(--secondary-container); color:var(--on-secondary-container); }
+.banner.info span { flex:1; }
+.chip-form { margin:0; }
+.chip.status.toggle { cursor:pointer; font:inherit; background:transparent; transition:background .15s; }
+.chip.status.toggle.on { background:var(--tertiary-container); }
+.chip.status.toggle:hover { background:color-mix(in srgb, var(--on-surface) 10%, transparent); }
+.chip.status.toggle.on:hover { background:color-mix(in srgb, var(--tertiary-container) 70%, var(--on-surface) 12%); }
+.chip.status.toggle:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+.chip.status.toggle .label-hover { display:none; }
+.chip.status.toggle:hover .label-on, .chip.status.toggle:focus-visible .label-on { display:none; }
+.chip.status.toggle:hover .label-hover, .chip.status.toggle:focus-visible .label-hover { display:inline; }
 .two-col { display:grid; grid-template-columns:minmax(0,1fr) 400px; gap:24px; align-items:start; }
 .col-side { position:sticky; top:80px; max-height:calc(100vh - 96px); overflow-y:auto; }
 .preview-sticky h2 { margin:0 0 12px; }
@@ -1301,6 +1651,79 @@ textarea { resize:vertical; min-height:120px; }
 }
 @media (max-width: 600px) { .grid-2 { grid-template-columns:1fr; } }
 
+/* 音樂 */
+.now-card .row-between { margin-bottom:12px; }
+.np { display:flex; gap:24px; align-items:center; }
+.np[hidden], .np-empty[hidden], #voice-pick[hidden] { display:none; }
+.np-art { width:220px; aspect-ratio:16/9; border-radius:12px; overflow:hidden; flex-shrink:0; background:var(--surface-container-highest); }
+.np-art { display:grid; place-items:center; color:var(--on-surface-variant); }
+.np-art img { width:100%; height:100%; object-fit:cover; display:block; }
+.np-art img[hidden], .np-art-icon[hidden] { display:none; }
+.np-art-icon { font-size:48px; }
+.np-main { flex:1; min-width:0; }
+.np-title { display:block; font-size:20px; line-height:28px; font-weight:500; text-decoration:none; overflow:hidden;
+            text-overflow:ellipsis; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+.np-title[href]:hover { text-decoration:underline; }
+.np-progress { display:flex; align-items:center; gap:12px; margin-top:16px; }
+.np-time { color:var(--on-surface-variant); font-variant-numeric:tabular-nums; min-width:36px; }
+.np-time:last-child { text-align:right; }
+.seek { flex:1; position:relative; padding:10px 0; cursor:pointer; touch-action:none; outline:none; }
+.seek.disabled { cursor:default; }
+.bar { height:4px; border-radius:2px; background:var(--surface-container-highest); overflow:hidden; transition:height .15s; }
+.bar-fill { height:100%; width:0; background:var(--primary); border-radius:2px; transition:width .9s linear; }
+.seek.dragging .bar-fill, .seek.pending .bar-fill { transition:none; }
+.seek-thumb { position:absolute; top:50%; left:0; width:14px; height:14px; margin:-7px 0 0 -7px; border-radius:50%;
+              background:var(--primary); transform:scale(0); transition:transform .15s, left .9s linear; pointer-events:none; }
+.seek.dragging .seek-thumb, .seek.pending .seek-thumb { transition:transform .15s; }
+.seek:not(.disabled):hover .bar, .seek.dragging .bar, .seek:focus-visible .bar { height:6px; }
+.seek:not(.disabled):hover .seek-thumb, .seek.dragging .seek-thumb, .seek.pending .seek-thumb,
+.seek:focus-visible .seek-thumb { transform:scale(1); }
+.seek:focus-visible .seek-thumb { box-shadow:0 0 0 4px color-mix(in srgb, var(--primary) 30%, transparent); }
+.seek.pending { cursor:progress; }
+.np-controls { display:flex; align-items:center; gap:4px; margin-top:12px; flex-wrap:wrap; }
+.np-controls .spacer { flex:1; }
+.icon-btn.lg-ctl { width:44px; height:44px; }
+.icon-btn.lg-ctl .ms { font-size:24px; }
+.icon-btn.lg-ctl.play { width:56px; height:56px; border-radius:18px; background:var(--primary); color:var(--on-primary); }
+.icon-btn.lg-ctl.play .ms { font-size:30px; font-variation-settings:"FILL" 1, "wght" 400, "GRAD" 0, "opsz" 24; }
+.icon-btn.lg-ctl.play:hover { box-shadow:0 1px 2px rgba(0,0,0,.3), 0 1px 3px 1px rgba(0,0,0,.15); background:var(--primary); }
+.icon-btn.lg-ctl.on { color:var(--primary); background:color-mix(in srgb, var(--primary) 12%, transparent); }
+.volume { display:flex; align-items:center; gap:8px; color:var(--on-surface-variant); }
+.volume input { width:140px; accent-color:var(--primary); }
+.volume-num { display:inline-flex; align-items:center; gap:2px; font-size:12px; }
+.volume-num input { width:52px; padding:4px 6px; font:inherit; font-size:13px; text-align:right; color:var(--on-surface);
+  background:transparent; border:1px solid var(--outline-variant); border-radius:6px; outline:none;
+  font-variant-numeric:tabular-nums; -moz-appearance:textfield; }
+.volume-num input::-webkit-inner-spin-button, .volume-num input::-webkit-outer-spin-button { -webkit-appearance:none; margin:0; }
+.volume-num input:hover { border-color:var(--outline); }
+.volume-num input:focus { border-color:var(--primary); box-shadow:inset 0 0 0 1px var(--primary); }
+.search-row { display:flex; gap:12px; align-items:flex-end; }
+.search-row .field { margin-bottom:16px; }
+.search-row .grow { flex:1; min-width:0; }
+.search-row .btn { height:54px; margin-bottom:16px; }
+.results:not(:empty) { margin-top:4px; border-top:1px solid var(--outline-variant); }
+.results .list-row:first-child { border-top:0; }
+.track-row { gap:12px; }
+.track-no { width:24px; text-align:right; color:var(--on-surface-variant); font-variant-numeric:tabular-nums; flex-shrink:0; }
+.track-art { width:64px; height:36px; border-radius:6px; overflow:hidden; flex-shrink:0; display:grid; place-items:center;
+             background:var(--surface-container-highest); color:var(--on-surface-variant); }
+.track-art img { width:100%; height:100%; object-fit:cover; display:block; }
+.track-title { text-decoration:none; }
+a.track-title:hover { text-decoration:underline; }
+.row-btns { display:flex; align-items:center; gap:4px; flex-shrink:0; }
+.queue-tools { display:flex; gap:4px; flex-shrink:0; }
+.icon-btn:disabled { opacity:.38; cursor:default; }
+@media (max-width: 700px) {
+  .np { flex-direction:column; align-items:stretch; }
+  .np-art { width:100%; }
+  .search-row { flex-wrap:wrap; }
+  .search-row .grow { flex-basis:100%; }
+  .volume input { width:100px; }
+  .row-btns .btn span:last-child { display:none; }
+  .row-btns .btn { padding:0 10px; }
+  .track-row .track-art { display:none; }
+}
+
 /* Snackbar */
 .snackbar { position:fixed; left:24px; bottom:24px; z-index:20; min-height:48px; display:flex; align-items:center; padding:14px 16px;
             border-radius:4px; background:var(--inverse-surface); color:var(--inverse-on-surface);
@@ -1311,7 +1734,9 @@ textarea { resize:vertical; min-height:120px; }
 /* 手機：導覽抽屜改成頁面上方 */
 @media (max-width: 840px) {
   .layout { display:block; }
-  .drawer { position:static; width:auto; height:auto; padding:8px 16px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  /* overflow:visible：伺服器選單要浮在頁面上，不能被關在導覽區塊裡（否則區塊會自己捲動、選單只露出一截） */
+  .drawer { position:relative; top:auto; z-index:6; width:auto; height:auto; overflow:visible; padding:8px 16px;
+            display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
   .guild-switch { width:100%; }
   .nav-label { display:none; }
   .nav-item { height:40px; padding:0 16px 0 12px; border-radius:20px; border:1px solid var(--outline-variant); }
@@ -1573,5 +1998,312 @@ function render() {
 form.addEventListener('input', render);
 form.addEventListener('change', render);
 setColor(val('f_color'));  // 會順便畫出第一次的預覽
+})();
+"""
+
+# 音樂頁：輪詢播放狀態、控制按鈕、搜尋點播、佇列操作（全部用 textContent 組裝，不會執行任何 HTML）
+MUSIC_JS = r"""
+(() => {
+const root = document.getElementById('music');
+if (!root) return;
+const base = `/guild/${root.dataset.guild}/music`;
+const csrf = root.dataset.csrf;
+const $ = id => document.getElementById(id);
+const LOOP = { off: ['repeat', '循環：關閉'], track: ['repeat_one', '循環：單曲'], queue: ['repeat', '循環：佇列'] };
+const LOOP_NEXT = { off: 'track', track: 'queue', queue: 'off' };
+let state = null, stateAt = 0, busy = false, dragging = false;
+
+const fmt = s => {
+  if (s === 0) return '直播';
+  if (!s) return '?';
+  s = Math.floor(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+};
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+};
+const ms = name => el('span', 'ms', name);
+const safeUrl = u => (typeof u === 'string' && /^https?:\/\//i.test(u)) ? u : null;
+const thumb = (url, cls) => {
+  const box = el('div', cls);
+  const src = safeUrl(url);
+  if (src) { const img = el('img'); img.src = src; img.alt = ''; img.referrerPolicy = 'no-referrer'; img.loading = 'lazy'; box.append(img); }
+  else box.append(ms('music_note'));
+  return box;
+};
+
+function toast(text) {
+  document.querySelectorAll('.snackbar').forEach(s => s.remove());
+  const sb = el('div', 'snackbar', text);
+  sb.setAttribute('role', 'status');
+  document.body.append(sb);
+  setTimeout(() => { sb.classList.add('hide'); setTimeout(() => sb.remove(), 400); }, 4000);
+}
+
+async function api(path, body) {
+  const opts = body === undefined ? { cache: 'no-store' }
+    : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(body) };
+  const r = await fetch(base + path, opts);
+  if (r.status === 403 || r.status === 401) throw new Error('登入已過期或沒有權限，請重新整理頁面。');
+  if (!r.ok) throw new Error((await r.text()) || `伺服器錯誤（${r.status}）`);
+  return r.json();
+}
+
+// ───── 正在播放 ─────
+function renderNow() {
+  const s = state || {};
+  const cur = s.current;
+  $('np-empty').hidden = !!cur;
+  $('np').hidden = !cur;
+  $('np-channel').textContent = s.channel ? `🔊 ${s.channel.name} · ${s.channel.listeners} 位聽眾` : '';
+  $('voice-pick').hidden = !!s.active;
+  if (!cur) return;
+  const link = safeUrl(cur.link);
+  const title = $('np-title');
+  title.textContent = cur.title;
+  link ? title.href = link : title.removeAttribute('href');
+  const art = $('np-art');
+  link ? art.href = link : art.removeAttribute('href');
+  const img = art.querySelector('img');
+  const src = safeUrl(cur.thumbnail);
+  if (src) { if (img.getAttribute('src') !== src) img.src = src; img.hidden = false; } else img.hidden = true;
+  art.querySelector('.np-art-icon').hidden = !!src;
+  const meta = [cur.source];
+  if (cur.requester) meta.push(`${cur.requester.name} 點播`);
+  if (cur.loading) meta.push('載入中…');
+  else if (s.paused) meta.push('已暫停');
+  $('np-meta').textContent = meta.join(' · ');
+  const play = $('btn-play');
+  play.querySelector('.ms').textContent = s.paused ? 'play_arrow' : 'pause';
+  play.title = s.paused ? '繼續' : '暫停';
+  const loop = $('btn-loop');
+  loop.querySelector('.ms').textContent = LOOP[s.loop][0];
+  loop.title = LOOP[s.loop][1];
+  loop.classList.toggle('on', s.loop !== 'off');
+  if (!dragging && document.activeElement !== $('np-volume-num')) { $('np-volume').value = s.volume; $('np-volume-num').value = s.volume; }
+  tick();
+}
+
+let seekPreview = null;   // 拖移中或等待跳轉完成時顯示的位置（秒）
+function tick() {
+  const cur = state && state.current;
+  if (!cur) return;
+  let elapsed = cur.elapsed || 0;
+  if (!state.paused && !cur.loading && !cur.seeking) elapsed += (Date.now() - stateAt) / 1000;
+  if (seekPreview != null) elapsed = seekPreview;
+  if (cur.duration) elapsed = Math.min(elapsed, cur.duration);
+  const ratio = cur.duration ? Math.min(elapsed / cur.duration, 1) * 100 : 0;
+  $('np-elapsed').textContent = elapsed < 1 ? '0:00' : fmt(elapsed);
+  $('np-duration').textContent = fmt(cur.duration);
+  $('np-bar').style.width = `${ratio}%`;
+  $('np-thumb').style.left = `${ratio}%`;
+  const seek = $('np-seek');
+  const can = !!cur.duration && !cur.loading;
+  seek.classList.toggle('disabled', !can);
+  seek.classList.toggle('pending', seekPreview != null && !seek.classList.contains('dragging'));
+  seek.setAttribute('aria-valuemax', Math.floor(cur.duration || 0));
+  seek.setAttribute('aria-valuenow', Math.floor(elapsed));
+  seek.setAttribute('aria-valuetext', `${fmt(elapsed)} / ${fmt(cur.duration)}`);
+}
+
+// ───── 拖移進度條 ─────
+const seekEl = $('np-seek');
+const canSeek = () => state && state.current && state.current.duration && !state.current.loading;
+const posAt = x => {
+  const r = seekEl.getBoundingClientRect();
+  return Math.min(Math.max((x - r.left) / r.width, 0), 1) * state.current.duration;
+};
+async function seekTo(sec) {
+  seekPreview = Math.min(Math.max(sec, 0), state.current.duration);
+  tick();
+  await act('seek', Math.round(seekPreview * 10) / 10);
+  seekPreview = null;
+  tick();
+}
+seekEl.addEventListener('pointerdown', ev => {
+  if (!canSeek() || seekPreview != null || ev.button !== 0) return;
+  ev.preventDefault();
+  seekEl.setPointerCapture(ev.pointerId);
+  seekEl.classList.add('dragging');
+  seekPreview = posAt(ev.clientX); tick();
+});
+seekEl.addEventListener('pointermove', ev => {
+  if (!seekEl.classList.contains('dragging')) return;
+  seekPreview = posAt(ev.clientX); tick();
+});
+const endDrag = ev => {
+  if (!seekEl.classList.contains('dragging')) return;
+  seekEl.classList.remove('dragging');
+  if (ev.type === 'pointercancel') { seekPreview = null; tick(); return; }
+  seekTo(posAt(ev.clientX));
+};
+seekEl.addEventListener('pointerup', endDrag);
+seekEl.addEventListener('pointercancel', endDrag);
+seekEl.addEventListener('keydown', ev => {
+  const step = { ArrowLeft: -5, ArrowRight: 5, ArrowDown: -5, ArrowUp: 5 }[ev.key];
+  if (!step || !canSeek() || seekPreview != null) return;
+  ev.preventDefault();
+  let now = state.current.elapsed || 0;
+  if (!state.paused) now += (Date.now() - stateAt) / 1000;
+  seekTo(now + step);
+});
+
+// ───── 佇列 ─────
+let queueKey = '';
+function renderQueue() {
+  const q = (state && state.queue) || [];
+  $('queue-info').textContent = q.length ? `共 ${q.length} 首 · 總長約 ${state.total ? fmt(state.total) : '0:00'}` : '佇列是空的';
+  const key = q.map(t => t.uid).join(',');
+  if (key === queueKey) return;  // 沒變就不重畫（避免按鈕在滑鼠下面跳動）
+  queueKey = key;
+  const list = $('queue');
+  list.replaceChildren();
+  if (!q.length) {
+    const empty = el('div', 'empty');
+    empty.append(ms('queue_music'), el('span', null, '佇列是空的，搜尋歌曲後按「加入佇列」'));
+    list.append(empty);
+    return;
+  }
+  q.forEach((t, i) => {
+    const row = el('div', 'list-row track-row');
+    const text = el('div', 'list-text');
+    const title = el(safeUrl(t.link) ? 'a' : 'div', 'title-s track-title', t.title);
+    if (safeUrl(t.link)) { title.href = t.link; title.target = '_blank'; title.rel = 'noopener noreferrer'; }
+    const sub = [t.source, fmt(t.duration)];
+    if (t.requester) sub.push(`${t.requester.name} 點播`);
+    text.append(title, el('div', 'body-s supporting', sub.join(' · ')));
+    const btns = el('div', 'row-btns');
+    const mk = (act, ic, tip) => {
+      const b = el('button', 'icon-btn sm' + (act === 'remove' ? ' danger' : ''));
+      b.type = 'button'; b.title = tip; b.setAttribute('aria-label', tip);
+      b.dataset.act = act; b.dataset.uid = t.uid;
+      b.append(ms(ic));
+      return b;
+    };
+    btns.append(mk('play_now', 'play_arrow', '立即播放'));
+    if (i > 0) btns.append(mk('front', 'vertical_align_top', '移到下一首'));
+    btns.append(mk('remove', 'close', '從佇列移除'));
+    row.append(el('span', 'track-no', String(i + 1)), thumb(t.thumbnail, 'track-art'), text, btns);
+    list.append(row);
+  });
+}
+
+function apply(s) {
+  if (!s) return;
+  state = s; stateAt = Date.now();
+  renderNow(); renderQueue();
+}
+
+async function refresh() {
+  if (busy) return;
+  try { apply(await api('/state')); } catch (e) { /* 網路暫時不通就等下一次 */ }
+}
+
+async function act(action, value) {
+  busy = true;
+  try {
+    const r = await api('/action', { action, value });
+    if (r.state) apply(r.state);
+    toast(r.ok ? r.message : r.error);
+  } catch (e) { toast(e.message); }
+  finally { busy = false; }
+}
+
+root.addEventListener('click', ev => {
+  const b = ev.target.closest('button[data-act]');
+  if (!b || !root.contains(b)) return;
+  if (b.dataset.ask && !confirm(b.dataset.ask)) return;
+  let a = b.dataset.act, value = b.dataset.uid;
+  if (a === 'toggle') a = state && state.paused ? 'resume' : 'pause';
+  if (a === 'loop') value = LOOP_NEXT[(state && state.loop) || 'off'];
+  act(a, value);
+});
+
+const vol = $('np-volume'), volNum = $('np-volume-num');
+vol.addEventListener('input', () => { dragging = true; volNum.value = vol.value; });
+vol.addEventListener('change', async () => { await act('volume', Number(vol.value)); dragging = false; });
+// 直接輸入音量：按 Enter 或離開欄位時送出
+volNum.addEventListener('change', () => {
+  const v = Math.round(Number(volNum.value));
+  if (!Number.isFinite(v) || !volNum.value.trim()) { volNum.value = state ? state.volume : 20; return; }
+  const clamped = Math.min(Math.max(v, 1), 200);
+  volNum.value = vol.value = clamped;
+  if (!state || clamped !== state.volume) act('volume', clamped);
+});
+volNum.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); volNum.blur(); } });
+
+// ───── 搜尋 / 點播 ─────
+const q = $('q');
+const isUrl = v => /^\s*<?https?:\/\//i.test(v);
+const searchLabel = () => {
+  $('search-btn').querySelector('span:last-child').textContent = isUrl(q.value) ? '加入佇列' : '搜尋';
+  $('search-btn').querySelector('.ms').textContent = isUrl(q.value) ? 'playlist_add' : 'search';
+};
+q.addEventListener('input', searchLabel);
+
+async function play(query, front, btn) {
+  const voice = $('voice');
+  if (!(state && state.active) && voice && !voice.value) { toast('請先選擇要加入的語音頻道'); voice.focus(); return; }
+  if (btn) btn.disabled = true;
+  busy = true;
+  try {
+    const r = await api('/play', { query, front, platform: $('platform').value, channel: voice ? voice.value : '' });
+    if (r.state) apply(r.state);
+    toast(r.ok ? r.message : r.error);
+  } catch (e) { toast(e.message); }
+  finally { busy = false; if (btn) btn.disabled = false; }
+}
+
+function renderResults(results) {
+  const list = $('results');
+  list.replaceChildren();
+  results.forEach(t => {
+    const row = el('div', 'list-row track-row');
+    const text = el('div', 'list-text');
+    const title = el(safeUrl(t.url) ? 'a' : 'div', 'title-s track-title', t.title);
+    if (safeUrl(t.url)) { title.href = t.url; title.target = '_blank'; title.rel = 'noopener noreferrer'; }
+    text.append(title, el('div', 'body-s supporting', `${t.source} · ${fmt(t.duration)}`));
+    const btns = el('div', 'row-btns');
+    const add = el('button', 'btn tonal sm');
+    add.type = 'button'; add.append(ms('playlist_add'), el('span', null, '加入佇列'));
+    add.addEventListener('click', () => play(t.url, false, add));
+    const front = el('button', 'icon-btn sm');
+    front.type = 'button'; front.title = '插隊（下一首播）'; front.setAttribute('aria-label', '插隊');
+    front.append(ms('queue_play_next'));
+    front.addEventListener('click', () => play(t.url, true, front));
+    btns.append(front, add);
+    row.append(thumb(t.thumbnail, 'track-art'), text, btns);
+    list.append(row);
+  });
+}
+
+$('music-search').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const value = q.value.trim();
+  if (!value) return;
+  const btn = $('search-btn');
+  if (isUrl(value)) { await play(value, false, btn); q.value = ''; searchLabel(); return; }
+  btn.disabled = true;
+  const list = $('results');
+  list.replaceChildren(el('div', 'empty', '搜尋中…'));
+  try {
+    const r = await api('/search', { query: value, platform: $('platform').value });
+    if (r.ok) renderResults(r.results);
+    else { list.replaceChildren(); toast(r.error); }
+  } catch (e) { list.replaceChildren(); toast(e.message); }
+  finally { btn.disabled = false; }
+});
+
+// 每 2 秒更新一次（分頁在背景時 10 秒），進度條每秒走
+refresh();
+setInterval(tick, 1000);
+let timer = null;
+const schedule = () => { clearInterval(timer); timer = setInterval(refresh, document.hidden ? 10000 : 2000); };
+document.addEventListener('visibilitychange', () => { schedule(); if (!document.hidden) refresh(); });
+schedule();
 })();
 """

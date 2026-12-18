@@ -56,6 +56,7 @@ class Track:
     requester: object = None            # discord.Member
     search: str | None = None           # 播放時要搜尋的關鍵字（Spotify 歌曲）
     alternates: list[str] = field(default_factory=list)  # 播不了時改播的備用網址
+    uid: int = 0                        # 加入佇列時編號（網頁後台用）
 
     @property
     def link(self) -> str | None:
@@ -191,11 +192,10 @@ async def resolve_url(url: str) -> tuple[str | None, list[Track]]:
                         duration=info.get("duration"), thumbnail=_thumbnail(info))]
 
 
-async def search(query: str, platform: str = "youtube", duration: float | None = None) -> Track:
-    """關鍵字搜尋，回傳第一個結果（其餘結果當備用）。duration：優先選長度接近的（Spotify 用）。"""
+async def _search_entries(query: str, platform: str, limit: int) -> list[dict]:
     prefix = "bilisearch" if platform == "bilibili" else "ytsearch"
     try:
-        info = await asyncio.to_thread(_extract, f"{prefix}{SEARCH_CANDIDATES}:{query}", extract_flat=True)
+        info = await asyncio.to_thread(_extract, f"{prefix}{limit}:{query}", extract_flat=True)
     except yt_dlp.utils.DownloadError as e:
         raise SourceError(_clean_error(e)) from None
     entries = [e for e in (info.get("entries") or []) if e and _entry_url(e)]
@@ -203,13 +203,45 @@ async def search(query: str, platform: str = "youtube", duration: float | None =
         entries = [e for e in entries if "/video/" in _entry_url(e)]
     if not entries:
         raise SourceError(f"找不到「{query}」的搜尋結果。")
+    return entries
+
+
+def _entry_track(entry: dict, fallback_title: str = "") -> Track:
+    url = _entry_url(entry)
+    return Track(title=entry.get("title") or fallback_title or url, url=url, source=_source_name(entry, url),
+                 duration=entry.get("duration"), thumbnail=_thumbnail(entry))
+
+
+async def search(query: str, platform: str = "youtube", duration: float | None = None) -> Track:
+    """關鍵字搜尋，回傳第一個結果（其餘結果當備用）。duration：優先選長度接近的（Spotify 用）。"""
+    entries = await _search_entries(query, platform, SEARCH_CANDIDATES)
     if duration:  # 長度相差 15 秒內的排前面
         entries.sort(key=lambda e: 0 if e.get("duration") and abs(e["duration"] - duration) <= 15 else 1)
-    first = entries[0]
-    first_url = _entry_url(first)
-    return Track(title=first.get("title") or query, url=first_url, source=_source_name(first, first_url),
-                 duration=first.get("duration"), thumbnail=_thumbnail(first),
-                 alternates=[_entry_url(e) for e in entries[1:]])
+    track = _entry_track(entries[0], query)
+    track.alternates = [_entry_url(e) for e in entries[1:]]
+    return track
+
+
+async def search_results(query: str, platform: str = "youtube", limit: int = 10) -> list[Track]:
+    """關鍵字搜尋，回傳多個結果讓人挑（網頁後台用）。"""
+    if platform == "bilibili":  # 每筆都要再讀一次影片資訊，太多會被 Bilibili 限速
+        limit = min(limit, 6)
+    entries = await _search_entries(query, platform, limit)
+
+    async def detail(entry: dict) -> dict:
+        # Bilibili 的搜尋結果只有網址，沒有標題、長度、縮圖 → 逐一讀取影片資訊（同時進行，約 2～3 秒）
+        if entry.get("title"):
+            return entry
+        try:
+            info = await asyncio.to_thread(_extract, _entry_url(entry), extract_flat=True)
+        except Exception:
+            return entry
+        if "entries" in info:  # 多 P 影片：標題用整個影片的
+            info = {**(next((e for e in info["entries"] if e), None) or {}), "title": info.get("title")}
+        return {**entry, **{k: info.get(k) for k in ("title", "duration", "thumbnail", "thumbnails") if info.get(k)}}
+
+    entries = await asyncio.gather(*(detail(e) for e in entries))
+    return [_entry_track(e, _entry_url(e)) for e in entries]
 
 
 async def stream_info(track: Track) -> dict:

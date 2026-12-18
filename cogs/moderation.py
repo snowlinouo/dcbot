@@ -44,6 +44,9 @@ def audit_reason(interaction: discord.Interaction, reason: str | None) -> str:
 
 
 class Moderation(commands.Cog):
+    # 網頁後台「機器人設定」的指令分類（名稱、Material 圖示、排序）
+    category = ("管理指令", "gavel", 2)
+
     def __init__(self, bot):
         self.bot = bot
 

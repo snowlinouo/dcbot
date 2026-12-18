@@ -114,6 +114,9 @@ class WelcomeToggleView(discord.ui.View):
 # ─────────────────────────── Cog ───────────────────────────
 
 class Members(commands.Cog):
+    # 網頁後台「機器人設定」的指令分類（名稱、Material 圖示、排序）
+    category = ("成員異動訊息", "group", 1)
+
     def __init__(self, bot):
         self.bot = bot
         # 最近被踢出 / 停權的成員：(伺服器, 對象) -> 時間，避免同時又發「離開」訊息
@@ -138,7 +141,7 @@ class Members(commands.Cog):
                              duration: str | None = None) -> None:
         """依照該伺服器的設定發送某個成員事件的訊息。"""
         cfg = settings.get_event(guild.id, event)
-        if not cfg["enabled"]:
+        if not cfg["enabled"] or not settings.get_feature(guild.id, "members"):  # 總覽頁的總開關暫停中
             return
         name = member_events.EVENT_NAMES[event]
         variables = member_events.build_vars(user, guild, moderator=moderator, reason=reason, duration=duration)

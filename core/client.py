@@ -83,7 +83,10 @@ class DCBot(commands.Bot):
             subs = [f"{c.name}：{c.description}" for c in getattr(cmd, "commands", [])]
             for param in getattr(cmd, "parameters", []):  # 有選項的參數（例如 /歡迎 的「動作」）
                 subs += [f"{param.display_name}：{choice.name}" for choice in param.choices]
-            result.append({"name": cmd.name, "description": cmd.description, "subcommands": subs})
+            # 指令所屬功能模組（Cog）的 category；沒設定的歸到「其他」
+            category, cat_icon, order = getattr(getattr(cmd, "binding", None), "category", ("其他", "more_horiz", 99))
+            result.append({"name": cmd.name, "description": cmd.description, "subcommands": subs,
+                           "category": category, "icon": cat_icon, "order": order})
         return result
 
     # ───────────── 網頁後台 ─────────────

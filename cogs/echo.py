@@ -46,6 +46,9 @@ def safe_username(name: str) -> str:
 
 
 class Echo(commands.Cog):
+    # 網頁後台「機器人設定」的指令分類（名稱、Material 圖示、排序）
+    category = ("反應複誦與 Webhook", "webhook", 4)
+
     def __init__(self, bot):
         self.bot = bot
         self.cache = bot.webhook_cache  # 頻道 ID -> Webhook（跟網頁後台共用）

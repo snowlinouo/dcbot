@@ -6,7 +6,9 @@
   "123456789012345678": {
     "events":  {"join": {...}, "leave": {...}, ...}   成員異動訊息（格式見 member_events.py）
     "echo":    {"enabled": true, "emoji": "➕", "channel_ids": [123, 456]},
-    "disabled_commands": ["刪除webhook"]
+    "disabled_commands": ["刪除webhook"],
+    "features": {"members": false}                    功能總開關（沒寫 = 開啟）；關閉時保留各項設定
+    "music":   {"volume": 35}                          音樂音量（沒寫 = 預設值）；下次播放也沿用
   }
 }
 
@@ -124,6 +126,26 @@ def get_disabled_commands(guild_id: int) -> set[str]:
 
 def set_disabled_commands(guild_id: int, names: set[str]) -> None:
     _data.setdefault(str(guild_id), {})["disabled_commands"] = sorted(names)
+    save()
+
+
+def get_feature(guild_id: int, feature: str) -> bool:
+    """功能總開關（網頁後台「總覽」頁切換）。沒設定過 = 開啟。"""
+    return bool(_data.get(str(guild_id), {}).get("features", {}).get(feature, True))
+
+
+def set_feature(guild_id: int, feature: str, enabled: bool) -> None:
+    _data.setdefault(str(guild_id), {}).setdefault("features", {})[feature] = enabled
+    save()
+
+
+def get_music_volume(guild_id: int, default: int) -> int:
+    """這個伺服器上次設定的音量（%）；沒設定過就用 default。"""
+    return int(_data.get(str(guild_id), {}).get("music", {}).get("volume", default))
+
+
+def set_music_volume(guild_id: int, percent: int) -> None:
+    _data.setdefault(str(guild_id), {}).setdefault("music", {})["volume"] = int(percent)
     save()
 
 
