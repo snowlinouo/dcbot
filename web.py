@@ -306,7 +306,7 @@ class Dashboard:
 </head>
 <body>
 <header class="topbar">
-  <a class="brand" href="/">{icon("smart_toy", "brand-icon")}<span>機器人後台</span></a>
+  <a class="brand" href="/"><img class="brand-icon" src="/static/favicon.png" alt="" width="36" height="36"><span>機器人後台</span></a>
   {user_area}
 </header>
 {layout}
@@ -360,7 +360,7 @@ class Dashboard:
         if sess is None:
             return self.page("登入", f"""
             <section class="card hero">
-              <div class="hero-icon">{icon("smart_toy")}</div>
+              <img class="hero-icon" src="/static/favicon.png" alt="" width="120" height="120">
               <h1 class="display">機器人後台</h1>
               <p class="supporting">用 Discord 帳號登入，管理你擁有「管理伺服器」權限的伺服器設定。</p>
               <a class="btn filled" href="/login">{icon("login")}使用 Discord 登入</a>
@@ -1361,7 +1361,7 @@ body:has(.two-col) { --page-max:1580px; }
           padding:0 max(16px, calc((100% - var(--page-max)) / 2 + 16px)) 0 max(20px, calc((100% - var(--page-max)) / 2 + 20px));
           background:var(--surface); }
 .brand { display:flex; align-items:center; gap:12px; text-decoration:none; font-size:22px; line-height:28px; }
-.brand-icon { color:var(--primary); font-size:28px; }
+.brand-icon { width:36px; height:36px; object-fit:contain; flex:none; }
 .topbar-user { display:flex; align-items:center; gap:8px; }
 .topbar-user form { margin:0; }
 .topbar-divider { width:1px; height:24px; background:var(--outline-variant); margin:0 8px; }
@@ -1418,9 +1418,7 @@ body:has(.two-col) { --page-max:1580px; }
 .guild-card:hover { box-shadow:0 1px 2px rgba(0,0,0,.3), 0 2px 6px 2px rgba(0,0,0,.15); }
 .guild-card .title-m { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
 .hero { max-width:440px; margin:72px auto; text-align:center; padding:40px 32px; }
-.hero-icon { width:72px; height:72px; margin:0 auto; border-radius:24px; display:flex; align-items:center; justify-content:center;
-             background:var(--primary-container); color:var(--on-primary-container); }
-.hero-icon .ms { font-size:40px; }
+.hero-icon { display:block; width:120px; height:120px; margin:0 auto; object-fit:contain; }
 .hero .btn { margin-top:28px; }
 
 .page-head { display:flex; align-items:center; gap:20px; margin:16px 0 24px; }
