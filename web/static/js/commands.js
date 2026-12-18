@@ -1,7 +1,7 @@
 // 指令介紹頁：分類篩選、搜尋、複製指令
 
 const search = document.getElementById('cmd-search');
-const rows = [...document.querySelectorAll('.cmd-row')];
+const rows = [...document.querySelectorAll('.doc-row')];
 const mods = [...document.querySelectorAll('.cmd-mod')];
 const empty = document.getElementById('cmd-empty');
 const total = document.getElementById('cmd-total');
@@ -46,7 +46,7 @@ document.querySelectorAll('.cmd-copy').forEach(btn => btn.addEventListener('clic
 function highlight() {
   const id = decodeURIComponent(location.hash.slice(1));
   const el = id && document.getElementById(id);
-  if (el && el.classList.contains('cmd-row')) {
+  if (el && el.classList.contains('doc-row')) {
     if (el.hidden) { search.value = ''; selectCat('all'); }
     el.scrollIntoView({ block: 'start' });
     el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');

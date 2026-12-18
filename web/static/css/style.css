@@ -27,6 +27,8 @@
 }
 * { box-sizing:border-box; }
 html, body { margin:0; }
+/* 永遠保留捲軸位置，避免頁面長短不同時版面左右跳動 */
+html { scrollbar-gutter:stable; }
 /* 字型：繁中優先；簡中、日文、韓文的字（例如歌名）用同系列的 Noto Sans 補上，避免混到系統字型。
    Google Fonts 依 unicode-range 分段，頁面上有用到的字才會下載。 */
 body { font-family:Roboto,"Noto Sans TC","Noto Sans SC","Noto Sans JP","Noto Sans KR","Microsoft JhengHei",sans-serif; background:var(--surface); color:var(--on-surface);
@@ -51,7 +53,8 @@ code { font-family:"Roboto Mono",Consolas,monospace; font-size:12px; }
 /* 頂部應用程式列 */
 /* 整個版面置中：頂端列的內容和下方版面對齊同一個寬度（--page-max） */
 :root { --page-max:1260px; }
-body:has(.two-col) { --page-max:1580px; }
+/* 有左側選單的管理頁一律用同一個寬度，切換頁面時選單和內容才不會跟著移動 */
+body:has(.drawer) { --page-max:1580px; }
 .topbar { position:sticky; top:0; z-index:10; height:64px; display:flex; align-items:center; justify-content:space-between;
           padding:0 max(16px, calc((100% - var(--page-max)) / 2 + 16px)) 0 max(20px, calc((100% - var(--page-max)) / 2 + 20px));
           background:var(--surface); }
@@ -108,6 +111,8 @@ body:has(.two-col) { --page-max:1580px; }
 .card.outlined { background:var(--surface); box-shadow:none; border:1px solid var(--outline-variant); }
 .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:16px; }
 .grid.features { grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); }
+/* 總覽頁放寬內容區，功能卡片一排可以放四張 */
+.content:has(.grid.features) { max-width:1280px; }
 .guild-card { display:flex; flex-direction:column; align-items:center; gap:12px; text-align:center; text-decoration:none;
               margin:0; transition:box-shadow .2s; }
 .guild-card:hover { box-shadow:0 1px 2px rgba(0,0,0,.3), 0 2px 6px 2px rgba(0,0,0,.15); }
@@ -672,19 +677,19 @@ a.track-title:hover { text-decoration:underline; }
 .cmd-search .ms { color:var(--on-surface-variant); }
 .cmd-search input { flex:1; border:0; background:none; font:inherit; font-size:15px; color:var(--on-surface); outline:none; min-width:0; }
 .cmd-total { font-size:12px; font-weight:700; letter-spacing:.06em; color:var(--on-surface-variant); white-space:nowrap; }
-.cmd-list { display:flex; flex-direction:column; gap:12px; }
-.cmd-row { border-radius:14px; background:var(--surface-container-low); border:1px solid var(--outline-variant);
+.doc-list { display:flex; flex-direction:column; gap:12px; }
+.doc-row { border-radius:14px; background:var(--surface-container-low); border:1px solid var(--outline-variant);
            scroll-margin-top:90px; overflow:hidden; }
-.cmd-row[hidden] { display:none; }
-.cmd-row.flash { animation:cmd-flash 1.8s ease-out; }
+.doc-row[hidden] { display:none; }
+.doc-row.flash { animation:cmd-flash 1.8s ease-out; }
 @keyframes cmd-flash { 0%, 30% { box-shadow:0 0 0 3px var(--primary); } 100% { box-shadow:0 0 0 0 transparent; } }
-.cmd-row-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 20px;
+.doc-row-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 20px;
                 border-bottom:1px solid var(--outline-variant); }
 .cmd-name { margin:0; font-family:"Roboto Mono",Consolas,monospace; font-size:17px; font-weight:700; color:var(--primary); }
 .cmd-where { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:700; letter-spacing:.06em;
              color:var(--on-surface-variant); white-space:nowrap; }
 .cmd-where .ms { font-size:16px; color:var(--primary); }
-.cmd-row-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,360px); gap:28px; padding:4px 20px 18px; }
+.doc-row-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,360px); gap:28px; padding:4px 20px 18px; }
 .cmd-desc { margin:14px 0 0; font-size:15px; line-height:24px; }
 .cmd-params { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
 .cmd-param { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; font-size:14px; }
@@ -714,10 +719,10 @@ a.track-title:hover { text-decoration:underline; }
   .cmd-mods .cmd-label { display:none; }
   .cmd-mod { height:36px; padding:0 12px; gap:8px; font-size:14px; border:1px solid var(--outline-variant); }
   .cmd-mod.active { border-color:transparent; }
-  .cmd-row-body { grid-template-columns:1fr; gap:0; }
+  .doc-row-body { grid-template-columns:1fr; gap:0; }
 }
 @media (max-width: 600px) {
-  .cmd-row-head { flex-direction:column; align-items:flex-start; gap:4px; }
+  .doc-row-head { flex-direction:column; align-items:flex-start; gap:4px; }
   .cmd-total { display:none; }
 }
 
