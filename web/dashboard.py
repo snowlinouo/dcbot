@@ -1344,12 +1344,12 @@ class Dashboard:
                 search = " ".join([c["name"], c["description"], category] + [p["name"] for p in c.get("params", [])])
                 desc = c["description"].split("（需要")[0]  # 權限另外列在「需要權限」
                 rows.append(f"""
-                <article class="cmd-row" id="cmd-{e(c["name"])}" data-cat="{i}" data-search="{e(search.lower())}">
-                  <header class="cmd-row-head">
+                <article class="doc-row" id="cmd-{e(c["name"])}" data-cat="{i}" data-search="{e(search.lower())}">
+                  <header class="doc-row-head">
                     <h3 class="cmd-name">/{e(c["name"])}</h3>
                     <span class="cmd-where">{icon(cat_icon)}{e(category)}</span>
                   </header>
-                  <div class="cmd-row-body">
+                  <div class="doc-row-body">
                     <div class="cmd-info">
                       <p class="cmd-desc">{e(desc)}</p>
                       {params}
@@ -1383,7 +1383,7 @@ class Dashboard:
                      autocomplete="off" aria-label="搜尋指令"></div>
                 <span class="cmd-total" id="cmd-total">{len(cmds)} 個指令</span>
               </div>
-              <div class="cmd-list">{"".join(rows)}</div>
+              <div class="doc-list">{"".join(rows)}</div>
               <p class="cmd-empty" id="cmd-empty" hidden>找不到符合的指令。</p>
               <p class="body-s supporting cmd-note">「需要權限」是預設值，伺服器管理員可以在 Discord 的「伺服器設定 → 整合」調整誰能使用；
               也可以在網頁後台的「機器人設定」關掉不需要的指令。</p>
