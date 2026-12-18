@@ -2,7 +2,7 @@
 音樂功能：在語音頻道播放 YouTube、Spotify、Bilibili 的音樂。
 
 指令：/播放 /暫停 /繼續 /跳過 /停止 /佇列 /正在播放 /循環 /隨機 /音量 /移除
-「正在播放」訊息下方有按鈕可以直接操作。來源解析在 music_sources.py。
+「正在播放」訊息下方有按鈕可以直接操作。來源解析在 services/music_sources.py。
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-import music_sources as ms
-import settings
+from services import music_sources as ms
+from core import settings
 from core.tree import reply
 
 log = logging.getLogger("dcbot")

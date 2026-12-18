@@ -5,7 +5,7 @@ import logging
 import discord
 from discord import app_commands
 
-import settings
+from core import settings
 
 log = logging.getLogger("dcbot")
 

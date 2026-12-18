@@ -5,8 +5,8 @@ import logging
 import discord
 from discord.ext import commands
 
-import config
-import settings
+from core import config
+from core import settings
 from core.tree import BotTree
 
 log = logging.getLogger("dcbot")

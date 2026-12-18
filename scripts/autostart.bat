@@ -1,8 +1,8 @@
 @echo off
 rem 開機自動執行用（由工作排程器的「dcbot」工作呼叫，見 README「開機自動執行」）。
-rem 沒有視窗；紀錄寫到 logs\bot.log。Bot 意外結束時，30 秒後自動重新啟動。停止請執行 stop.bat。
+rem 沒有視窗；紀錄寫到 logs\bot.log。Bot 意外結束時，30 秒後自動重新啟動。停止請執行 scripts\stop.bat。
 chcp 65001 >nul
-cd /d "%~dp0"
+cd /d "%~dp0.."
 set PYTHONIOENCODING=utf-8
 set PYTHONUTF8=1
 if not exist logs mkdir logs

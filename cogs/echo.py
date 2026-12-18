@@ -11,8 +11,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-import config
-import settings
+from core import config
+from core import settings
 
 log = logging.getLogger("dcbot")
 

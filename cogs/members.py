@@ -1,5 +1,5 @@
 """
-成員異動訊息：加入、離開、禁言、踢出、停權、加入私訊（內容在網頁後台設定，產生與發送見 member_events.py）。
+成員異動訊息：加入、離開、禁言、踢出、停權、加入私訊（內容在網頁後台設定，產生與發送見 services/member_events.py）。
 另外提供 /歡迎 指令，快速設定「加入」訊息。
 """
 
@@ -11,9 +11,9 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-import member_events
-import settings
-from member_events import HELP_TEXT
+from services import member_events
+from core import settings
+from services.member_events import HELP_TEXT
 
 log = logging.getLogger("dcbot")
 

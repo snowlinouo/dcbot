@@ -1,10 +1,10 @@
 """
-每個伺服器各自的設定，存在 settings.json（以伺服器 ID 為 key）。
+每個伺服器各自的設定，存在 data/settings.json（以伺服器 ID 為 key）。
 
 結構：
 {
   "123456789012345678": {
-    "events":  {"join": {...}, "leave": {...}, ...}   成員異動訊息（格式見 member_events.py）
+    "events":  {"join": {...}, "leave": {...}, ...}   成員異動訊息（格式見 services/member_events.py）
     "echo":    {"enabled": true, "emoji": "➕", "channel_ids": [123, 456]},
     "disabled_commands": ["刪除webhook"],
     "features": {"members": false}                    功能總開關（沒寫 = 開啟）；關閉時保留各項設定
@@ -20,19 +20,25 @@ import json
 import logging
 from pathlib import Path
 
-import member_events
+from services import member_events
 
 log = logging.getLogger("dcbot")
 
-_DIR = Path(__file__).parent
-SETTINGS_FILE = _DIR / "settings.json"
-_LEGACY_WELCOME_FILE = _DIR / "welcome.json"  # 舊版只存歡迎詞的檔案
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT / "data"  # 執行時產生的資料（不會上傳到 GitHub）
+SETTINGS_FILE = DATA_DIR / "settings.json"
+_OLD_SETTINGS_FILE = ROOT / "settings.json"  # 舊版放在專案根目錄
+_LEGACY_WELCOME_FILE = DATA_DIR / "welcome.json"  # 更舊版只存歡迎詞的檔案
 
 DEFAULT_WELCOME = member_events.DEFAULTS["join"]["content"]
 WELCOME_MAX_LENGTH = 1800
 
 
 def _load() -> dict[str, dict]:
+    if not SETTINGS_FILE.exists() and _OLD_SETTINGS_FILE.exists():
+        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _OLD_SETTINGS_FILE.replace(SETTINGS_FILE)
+        log.info("已將 settings.json 搬到 %s", SETTINGS_FILE.parent.name)
     try:
         return json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -53,6 +59,7 @@ def _load() -> dict[str, dict]:
 
 
 def _write(data: dict) -> None:
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = SETTINGS_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(SETTINGS_FILE)  # 先寫暫存檔再取代，避免寫到一半當機導致檔案損毀

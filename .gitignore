@@ -1,8 +1,13 @@
 .env
+__pycache__/
+
+# 執行時產生的資料與紀錄
+data/
+logs/
+
+# 舊版放在根目錄的資料（新版會自動搬到 data/）
 settings.json
 settings.tmp
 welcome.json
 welcome.tmp
-__pycache__/
-logs/
 bot.lock

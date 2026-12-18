@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 import aiohttp
 import yt_dlp
 
-import config
+from core import config
 
 log = logging.getLogger("dcbot")
 

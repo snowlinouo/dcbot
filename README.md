@@ -62,7 +62,7 @@
    - 要用音樂功能的話，另外安裝 **FFmpeg** 和 **Node.js**（YouTube 需要），用 PowerShell 執行：
      `winget install Gyan.FFmpeg` 、 `winget install OpenJS.NodeJS.LTS`
 2. 把 `.env.example` 複製一份，改名為 `.env`，填入 `DISCORD_TOKEN=你的Token`
-3. 雙擊 `start.bat`（第一次會自動建立虛擬環境並安裝套件）
+3. 雙擊 `scripts\start.bat`（第一次會自動建立虛擬環境並安裝套件）
 
 看到 `已登入：...` 就代表成功。斜線指令會在 Bot 上線時自動同步到每個伺服器。
 
@@ -76,13 +76,13 @@ python bot.py
 ### 3. 開機自動執行（選用）
 
 用 Windows 的「工作排程器」在開機時於背景啟動 Bot，**不用登入**也會執行，沒有視窗。
-`autostart.bat` 會把紀錄寫到 `logs\bot.log`，Bot 意外結束時 30 秒後自動重新啟動。
+`scripts\autostart.bat` 會把紀錄寫到 `logs\bot.log`，Bot 意外結束時 30 秒後自動重新啟動。
 
-**設定**：用「以系統管理員身分執行」的 PowerShell，在專案資料夾執行（請先用 `start.bat` 跑過一次，建立好 `.venv`）：
+**設定**：用「以系統管理員身分執行」的 PowerShell，在專案資料夾執行（請先用 `scripts\start.bat` 跑過一次，建立好 `.venv`）：
 
 ```powershell
 $repo = (Get-Location).Path
-$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument "/c `"$repo\autostart.bat`"" -WorkingDirectory $repo
+$action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" -Argument "/c `"$repo\scripts\autostart.bat`"" -WorkingDirectory $repo
 $trigger = New-ScheduledTaskTrigger -AtStartup; $trigger.Delay = "PT30S"
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType S4U -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew
@@ -97,13 +97,13 @@ Register-ScheduledTask -TaskName dcbot -Action $action -Trigger $trigger -Princi
 | 要做什麼 | 指令 |
 |---|---|
 | 查看紀錄 | `Get-Content logs\bot.log -Tail 30 -Wait -Encoding UTF8` |
-| 停止 Bot | 雙擊 `stop.bat` |
+| 停止 Bot | 雙擊 `scripts\stop.bat` |
 | 在背景啟動 | `Start-ScheduledTask dcbot` |
-| 改完程式後重新啟動 | 先執行 `stop.bat`，再 `Start-ScheduledTask dcbot` |
+| 改完程式後重新啟動 | 先執行 `scripts\stop.bat`，再 `Start-ScheduledTask dcbot` |
 | 取消開機自動執行 | `Unregister-ScheduledTask dcbot`（需系統管理員） |
 
-> 同一時間只會有一個 Bot 在執行（兩個同時執行會重複回應）。背景的 Bot 在跑時雙擊 `start.bat`，會提示「Bot 已經在執行中」並結束；
-> 要用 `start.bat` 看即時畫面，請先執行 `stop.bat`。
+> 同一時間只會有一個 Bot 在執行（兩個同時執行會重複回應）。背景的 Bot 在跑時雙擊 `scripts\start.bat`，會提示「Bot 已經在執行中」並結束；
+> 要用 `start.bat` 看即時畫面，請先執行 `stop.bat`（都在 `scripts\` 資料夾）。
 > 反過來，用 `start.bat` 開著 Bot 時，背景的自動執行會每 5 分鐘檢查一次，等它關掉後再接手。
 
 ---
@@ -332,37 +332,45 @@ Embed 卡片請到網頁後台編輯。
 - `TARGET_EMOJI`、`ALLOWED_CHANNEL_IDS` 只是**預設值**；在網頁後台儲存過某個伺服器的反應複誦設定後，那個伺服器就改用網頁上的設定。
 - 頻道 ID：Discord 設定 → 進階 → 開啟「開發者模式」，再對頻道按右鍵 →「複製頻道 ID」。
 
-### `settings.json`
+### `data/settings.json`
 
 網頁後台和 `/歡迎` 改的設定都存在這裡，每個伺服器各自一份，重開 Bot 也會保留。不需要手動編輯。
 
-- 舊版的 `welcome.json` 會在第一次啟動時自動搬過來。
+- 舊版放在專案根目錄的 `settings.json` 會在啟動時自動搬到 `data/`。
 - 舊版的歡迎詞會自動變成「加入」訊息（保留原本的文字，Embed 先關閉）；舊的變數 `{name}`、`{count}` 也還能用。
 
-`.env`、`settings.json` 都已列在 `.gitignore`，不會被上傳到 GitHub。
+`.env`、`data/` 都已列在 `.gitignore`，不會被上傳到 GitHub。
 
 ---
 
 ## 七、專案結構
 
 ```
-bot.py               進入點（python bot.py / start.bat 啟動）
-config.py            讀取 .env
-core/
-  client.py          Bot 本體：載入功能模組、同步斜線指令、啟動網頁後台
-  tree.py            斜線指令的共用處理（停用的指令、錯誤訊息）
-cogs/                各功能模組（discord.py 的 Cog）
-  echo.py            反應複誦、/刪除webhook、/清除webhook快取
-  members.py         成員異動訊息的事件偵測、/歡迎
-  moderation.py      /禁言、/解除禁言、/踢出、/停權、/解除停權
-  music.py           音樂播放器、/播放 等音樂指令、「正在播放」按鈕
-member_events.py     成員異動訊息的變數、預設內容、Embed 產生與發送
-music_sources.py     音樂來源解析（YouTube / Bilibili 用 yt-dlp，Spotify 讀歌名後到 YouTube 搜尋）
-settings.py          讀寫 settings.json
-web.py               網頁後台
-start.bat            Windows 一鍵啟動（有視窗）
-autostart.bat        開機自動執行用（背景執行，紀錄寫到 logs\bot.log）
-stop.bat             停止 Bot
+bot.py                   進入點（python bot.py / scripts\start.bat 啟動）
+core/                    核心
+  config.py              讀取 .env
+  settings.py            讀寫 data/settings.json
+  client.py              Bot 本體：載入功能模組、同步斜線指令、啟動網頁後台
+  tree.py                斜線指令的共用處理（停用的指令、錯誤訊息）
+cogs/                    各功能模組（discord.py 的 Cog）
+  echo.py                反應複誦、/刪除webhook、/清除webhook快取
+  members.py             成員異動訊息的事件偵測、/歡迎
+  moderation.py          /禁言、/解除禁言、/踢出、/停權、/解除停權
+  music.py               音樂播放器、/播放 等音樂指令、「正在播放」按鈕
+services/                Cog 和網頁後台共用的邏輯
+  member_events.py       成員異動訊息的變數、預設內容、Embed 產生與發送
+  music_sources.py       音樂來源解析（YouTube / Bilibili 用 yt-dlp，Spotify 讀歌名後到 YouTube 搜尋）
+web/                     網頁後台
+  dashboard.py           登入、各設定頁、音樂頁的頁面與 API
+  static/css/style.css   樣式
+  static/js/             common.js（每頁共用）、members.js、bot.js、music.js
+  static/img/            網站圖標
+scripts/
+  start.bat              Windows 一鍵啟動（有視窗）
+  autostart.bat          開機自動執行用（背景執行，紀錄寫到 logs\bot.log）
+  stop.bat               停止 Bot
+data/                    執行時產生（不會上傳）：settings.json、bot.lock
+logs/                    開機自動執行的紀錄（不會上傳）
 ```
 
 **新增一個功能**：在 `cogs/` 新增一個檔案，寫一個 `commands.Cog` 類別，最後加上
