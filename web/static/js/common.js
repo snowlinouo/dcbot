@@ -23,6 +23,20 @@ document.addEventListener('click', ev => {
   document.querySelectorAll('details.guild-switch[open]').forEach(d => { if (!d.contains(ev.target)) d.open = false; });
 });
 
+// 手機版功能選單：按鈕開關，點外面或按 Esc 關閉；和伺服器選單同時只開一個
+const navWrap = document.querySelector('.nav-wrap');
+if (navWrap) {
+  const toggle = navWrap.querySelector('.nav-toggle');
+  const setNav = open => { navWrap.classList.toggle('open', open); toggle.setAttribute('aria-expanded', open); };
+  toggle.addEventListener('click', () => {
+    const open = !navWrap.classList.contains('open');
+    if (open) document.querySelectorAll('details.guild-switch[open]').forEach(d => d.open = false);
+    setNav(open);
+  });
+  document.addEventListener('click', ev => { if (!navWrap.contains(ev.target)) setNav(false); });
+  document.addEventListener('keydown', ev => { if (ev.key === 'Escape') setNav(false); });
+}
+
 // Snackbar 4 秒後自動消失，並把網址上的 ?msg= 拿掉（重新整理不會再跳出）
 const sb = document.querySelector('.snackbar');
 if (sb) {

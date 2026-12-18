@@ -78,6 +78,8 @@ body:has(.drawer) { --page-max:1580px; }
 .nav-item:hover { background:color-mix(in srgb, var(--on-surface) 8%, transparent); }
 .nav-item.active { background:var(--secondary-container); color:var(--on-secondary-container); }
 .nav-item.active .ms { font-variation-settings:"FILL" 1, "wght" 400, "GRAD" 0, "opsz" 24; }
+.nav-wrap { position:relative; }
+.nav-toggle { display:none; }
 
 /* 伺服器切換 */
 .guild-switch { position:relative; }
@@ -446,11 +448,21 @@ a.track-title:hover { text-decoration:underline; }
   .layout { display:block; }
   /* overflow:visible：伺服器選單要浮在頁面上，不能被關在導覽區塊裡（否則區塊會自己捲動、選單只露出一截） */
   .drawer { position:relative; top:auto; z-index:6; width:auto; height:auto; overflow:visible; padding:8px 16px;
-            display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
-  .guild-switch { width:100%; }
-  .nav-label { display:none; }
-  .nav-item { height:40px; padding:0 16px 0 12px; border-radius:20px; border:1px solid var(--outline-variant); }
-  .nav-item.active { border-color:transparent; }
+            display:flex; flex-direction:column; gap:8px; }
+  .drawer > .nav-label { display:none; }
+  /* 功能列表收成下拉選單 */
+  .nav-toggle { display:flex; align-items:center; gap:12px; width:100%; height:52px; padding:0 12px 0 16px; border:1px solid var(--outline-variant);
+                border-radius:16px; background:transparent; color:var(--on-surface); font:inherit; font-weight:500; cursor:pointer; }
+  .nav-toggle:hover { background:color-mix(in srgb, var(--on-surface) 8%, transparent); }
+  .nav-toggle .nt-name { flex:1; min-width:0; text-align:left; }
+  .nav-toggle > .ms:last-child { color:var(--on-surface-variant); transition:transform .2s; }
+  .nav-wrap.open .nav-toggle > .ms:last-child { transform:rotate(180deg); }
+  .nav-list { display:none; position:absolute; left:0; right:0; top:calc(100% + 4px); z-index:5; padding:8px 0; border-radius:12px;
+              background:var(--surface-container); box-shadow:0 2px 6px 2px rgba(0,0,0,.15), 0 1px 2px rgba(0,0,0,.3);
+              max-height:65vh; overflow-y:auto; }
+  .nav-wrap.open .nav-list { display:block; }
+  .nav-list .nav-label { padding:12px 16px 4px; font-size:12px; }
+  .nav-item { height:48px; padding:0 16px; border-radius:0; }
   .content { padding:8px 16px 48px; }
   .user-name { display:none; }
   .all-guilds span { display:none; }

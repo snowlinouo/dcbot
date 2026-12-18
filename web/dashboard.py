@@ -361,6 +361,7 @@ class Dashboard:
             f'{icon(ic)}<span>{e(label)}</span></a>'
             + ('<div class="nav-label">工具</div>' if key == "music" else "")
             for key, ic, label, _ in SECTIONS)
+        title, cur_icon = next((label, ic) for key, ic, label, _ in SECTIONS if key == section)
         drawer = f"""
         <nav class="drawer" aria-label="功能列表">
           <details class="guild-switch">
@@ -375,9 +376,13 @@ class Dashboard:
             </div>
           </details>
           <div class="nav-label">功能</div>
-          {nav_items}
+          <div class="nav-wrap">
+            <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="nav-list">
+              {icon(cur_icon)}<span class="nt-name">{e(title)}</span>{icon("expand_more")}
+            </button>
+            <div class="nav-list" id="nav-list">{nav_items}</div>
+          </div>
         </nav>"""
-        title = next(label for key, _, label, _ in SECTIONS if key == section)
         n = request.query.get("n", "")
         allowed = n.isdigit() or n in {label for _, _, label, _ in SECTIONS}  # 只接受數字或功能名稱
         notice = NOTICES.get(request.query.get("msg", ""), "").replace("{n}", n if allowed else "")
