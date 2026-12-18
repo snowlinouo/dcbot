@@ -157,3 +157,63 @@ document.querySelectorAll('.checks[data-picker]').forEach(list => {
   document.addEventListener('click', ev => { if (!ev.composedPath().includes(picker)) close(); });
   renderChips();
 });
+
+// 底部儲存條：<form data-savebar> 的內容一有變更，就從下方跳出「偵測到變更！請儲存或取消。」
+// 原本的儲存按鈕（data-savebar-hide）在有 JS 時隱藏；沒有 JS 時照舊用原本的按鈕儲存。
+document.querySelectorAll('form[data-savebar]').forEach(form => {
+  document.querySelectorAll(`[data-savebar-hide="${form.id}"]`).forEach(el => el.hidden = true);
+  const actions = document.querySelectorAll('.actions');
+  actions.forEach(a => { if (![...a.children].some(c => !c.hidden)) a.hidden = true; });
+
+  const bar = document.createElement('div');
+  bar.className = 'savebar'; bar.setAttribute('role', 'status'); bar.setAttribute('aria-live', 'polite');
+  bar.innerHTML = '<span class="savebar-text">偵測到變更！請儲存或取消。</span>'
+    + '<button type="button" class="btn text savebar-cancel">取消</button>'
+    + '<button type="button" class="btn filled savebar-save"><span class="ms" aria-hidden="true">save</span>儲存</button>';
+  document.body.append(bar);
+  // 從內容欄左邊開始，寬度和一般內容欄一樣；窄螢幕時左右各留 16px
+  const content = form.closest('.content') || document.querySelector('.content');
+  const layout = content && content.closest('.layout');
+  function place() {
+    if (!content || !layout || innerWidth <= 840) { bar.style.left = bar.style.right = bar.style.width = ''; return; }
+    const pad = parseFloat(getComputedStyle(content).paddingLeft) || 0;
+    const left = content.getBoundingClientRect().left + pad;
+    bar.style.left = `${left}px`;
+    bar.style.right = 'auto';
+    // 一律用一般內容欄的寬度（.content 的 max-width 960px，扣掉左右內距），每一頁長度相同
+    bar.style.width = `${Math.min(960 - 2 * pad, layout.getBoundingClientRect().right - pad - left)}px`;
+  }
+  place();
+  window.addEventListener('resize', place);
+
+  const state = () => [...new FormData(form)].filter(([k]) => k !== 'csrf')
+    .map(([k, v]) => `${k}=${typeof v === 'string' ? v : v.name}`).join('&');
+  let initial = null, dirty = false, submitting = false;
+
+  function check() {
+    if (initial === null) return;
+    const now = state() !== initial;
+    if (now === dirty) return;
+    dirty = now;
+    bar.classList.toggle('show', dirty);
+    document.body.classList.toggle('has-savebar', dirty);
+  }
+  // 等各頁自己的 JS 跑完（例如預覽、選擇器初始化）再記下原始狀態
+  window.addEventListener('load', () => setTimeout(() => { initial = state(); }, 200));
+  ['input', 'change', 'click', 'keyup'].forEach(t => document.addEventListener(t, () => setTimeout(check, 0), true));
+  setInterval(check, 800);  // 保險：有些欄位是程式改的，不會觸發事件
+
+  bar.querySelector('.savebar-save').addEventListener('click', () => {
+    if (!form.reportValidity()) return;
+    submitting = true;
+    form.requestSubmit();
+  });
+  bar.querySelector('.savebar-cancel').addEventListener('click', () => {
+    submitting = true;
+    location.replace(location.pathname);  // 重新載入 = 回到上次儲存的設定
+  });
+  form.addEventListener('submit', () => { submitting = true; });
+  window.addEventListener('beforeunload', ev => {
+    if (dirty && !submitting) { ev.preventDefault(); ev.returnValue = ''; }
+  });
+});

@@ -38,7 +38,7 @@ _LEGACY_FILES = [DATA_DIR / "settings.json", ROOT / "settings.json", DATA_DIR / 
 DEFAULT_WELCOME = member_events.DEFAULTS["join"]["content"]
 WELCOME_MAX_LENGTH = 1800
 
-SCHEMA_VERSION = 2  # 2：新增等級系統的資料表
+SCHEMA_VERSION = 3  # 2：新增等級系統的資料表；3：機器人管理員身分組
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS guild_events (
     guild_id INTEGER NOT NULL,
@@ -90,6 +90,11 @@ CREATE TABLE IF NOT EXISTS member_levels (
     name       TEXT    NOT NULL DEFAULT '',
     avatar     TEXT    NOT NULL DEFAULT '',
     PRIMARY KEY (guild_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS bot_admin_roles (
+    guild_id INTEGER NOT NULL,
+    role_id  INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, role_id)
 );
 CREATE INDEX IF NOT EXISTS member_levels_rank ON member_levels (guild_id, xp DESC);
 """
@@ -278,6 +283,19 @@ def get_feature(guild_id: int, feature: str) -> bool:
 def set_feature(guild_id: int, feature: str, enabled: bool) -> None:
     with _tx() as db:
         db.execute("INSERT OR REPLACE INTO guild_features VALUES (?, ?, ?)", (guild_id, feature, int(bool(enabled))))
+
+
+# ---------- 機器人管理員 ----------
+
+def get_bot_admin_roles(guild_id: int) -> set[int]:
+    """額外指定的「機器人管理員」身分組：擁有這些身分組的成員可以進網頁後台管理這個伺服器。"""
+    return {r for (r,) in _db().execute("SELECT role_id FROM bot_admin_roles WHERE guild_id = ?", (guild_id,))}
+
+
+def set_bot_admin_roles(guild_id: int, role_ids: set[int]) -> None:
+    with _tx() as db:
+        db.execute("DELETE FROM bot_admin_roles WHERE guild_id = ?", (guild_id,))
+        db.executemany("INSERT INTO bot_admin_roles VALUES (?, ?)", [(guild_id, r) for r in sorted(role_ids)])
 
 
 # ---------- 音樂 ----------

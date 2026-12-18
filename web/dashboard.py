@@ -75,7 +75,7 @@ SECTIONS = [
     ("levels", "military_tech", "等級", "成員發訊息得到經驗值升級，到達指定等級自動給身分組，還有公開的排行榜。"),
     ("music", "music_note", "音樂", "查看和控制正在播放的音樂與播放佇列，也可以直接搜尋歌曲點播。"),
     ("webhooks", "webhook", "Webhook 管理", "反應複誦是透過 Webhook 發送訊息的。可以在這裡刪除 Bot 建立的 Webhook 或清除快取。"),
-    ("bot", "settings", "機器人設定", "設定這個伺服器可以使用哪些斜線指令。"),
+    ("bot", "settings", "機器人設定", "設定誰可以管理機器人，以及這個伺服器可以使用哪些斜線指令。"),
 ]
 SECTION_DESC = {key: desc for key, _, _, desc in SECTIONS}
 
@@ -225,6 +225,21 @@ class Dashboard:
                 return None
         return member
 
+    @staticmethod
+    def is_server_manager(member: discord.Member | None) -> bool:
+        """有 Discord 的「管理伺服器」權限（管理員權限也包含在內）。"""
+        return bool(member) and member.guild_permissions.manage_guild
+
+    @classmethod
+    def can_manage(cls, member: discord.Member | None) -> bool:
+        """可以進網頁後台管理這個伺服器：有「管理伺服器」權限，或擁有指定的機器人管理員身分組。"""
+        if member is None:
+            return False
+        if cls.is_server_manager(member):
+            return True
+        admin_roles = settings.get_bot_admin_roles(member.guild.id)
+        return any(r.id in admin_roles for r in member.roles)
+
     async def list_guilds(self, sess: dict) -> tuple[list[discord.Guild], list[dict]]:
         """回傳（可以管理的伺服器, 有管理權限但 Bot 尚未加入的伺服器）。"""
         user_id = int(sess["user"]["id"])
@@ -233,7 +248,7 @@ class Dashboard:
             guild = self.client.get_guild(int(g["id"]))
             if guild is not None:
                 member = await self.get_member(guild, user_id)
-                if member and member.guild_permissions.manage_guild:
+                if self.can_manage(member):
                     managed.append(guild)
             elif int(g.get("permissions", 0)) & (0x8 | 0x20):  # 管理員 / 管理伺服器
                 invitable.append(g)
@@ -249,7 +264,7 @@ class Dashboard:
         if guild is None:
             raise web.HTTPNotFound(text="Bot 不在這個伺服器中。")
         member = await self.get_member(guild, int(sess["user"]["id"]))
-        if member is None or not member.guild_permissions.manage_guild:
+        if not self.can_manage(member):
             raise web.HTTPForbidden(text="你沒有管理這個伺服器的權限。")
         return guild, member
 
@@ -377,7 +392,7 @@ class Dashboard:
             <section class="card hero">
               <img class="hero-icon" src="{asset("img/favicon.png")}" alt="" width="120" height="120">
               <h1 class="display">機器人後台</h1>
-              <p class="supporting">用 Discord 帳號登入，管理你擁有「管理伺服器」權限的伺服器設定。</p>
+              <p class="supporting">用 Discord 帳號登入，管理你擁有「管理伺服器」權限，或是被設為機器人管理員的伺服器設定。</p>
               <a class="btn filled" href="/login">{icon("login")}使用 Discord 登入</a>
               <a class="btn text hero-link" href="/command">{icon("menu_book")}查看指令介紹</a>
             </section>""")
@@ -391,8 +406,10 @@ class Dashboard:
                 label, cls = "擁有者", "owner"
             elif int(g.get("permissions", 0)) & 0x8:
                 label, cls = "管理員", "admin"
-            else:
+            elif int(g.get("permissions", 0)) & 0x20:
                 label, cls = "管理伺服器", "manager"
+            else:
+                label, cls = "機器人管理員", "bot-admin"
             return f'<span class="gl-role {cls}">{label}</span>'
 
         def row(gid: str, name: str, icon_url: str | None, href: str, action: str, joined: bool) -> str:
@@ -705,7 +722,7 @@ class Dashboard:
         <nav class="tabs" aria-label="事件">{tabs}</nav>
         {warnings}
         <div class="two-col">
-          <form method="post" action="{base}" id="event-form" class="col-main">
+          <form method="post" action="{base}" id="event-form" class="col-main" data-savebar>
             {csrf}
             <section class="card">
               <label class="switch-row">
@@ -763,7 +780,7 @@ class Dashboard:
               </div>
             </section>
             <div class="actions">
-              <button class="btn filled">{icon("save")}儲存設定</button>
+              <button class="btn filled" data-savebar-hide="event-form">{icon("save")}儲存設定</button>
               <button class="btn outlined" formaction="{base}/test">{icon("send")}儲存並發送測試</button>
               <button class="btn text" formaction="{base}/reset" data-confirm="確定要把「{e(name)}」的訊息文字和 Embed 換回預設內容嗎？（頻道和開關不會變）">{icon("restart_alt")}換回預設內容</button>
             </div>
@@ -894,7 +911,7 @@ class Dashboard:
           <div><h1 class="headline">反應複誦</h1>
           <p class="supporting">{e(SECTION_DESC["echo"])}</p></div>
         </div>
-        <form method="post" action="/guild/{guild.id}/echo" id="echo-form">
+        <form method="post" action="/guild/{guild.id}/echo" id="echo-form" data-savebar>
           <input type="hidden" name="csrf" value="{sess["csrf"]}">
           <section class="card">
             <label class="switch-row">
@@ -924,7 +941,7 @@ class Dashboard:
           </section>
         </form>
         <div class="actions">
-          <button class="btn filled" form="echo-form">{icon("save")}儲存設定</button>
+          <button class="btn filled" form="echo-form" data-savebar-hide="echo-form">{icon("save")}儲存設定</button>
         </div>"""
         return await self.guild_page(request, sess, guild, "echo", body)
 
@@ -1020,7 +1037,7 @@ class Dashboard:
           <p class="supporting">{e(SECTION_DESC["levels"])}</p></div>
         </div>
         {warns}
-        <form method="post" action="/guild/{guild.id}/levels" id="levels-form">
+        <form method="post" action="/guild/{guild.id}/levels" id="levels-form" data-savebar>
           {csrf}
           <section class="card">
             <label class="switch-row">
@@ -1103,7 +1120,7 @@ class Dashboard:
           </section>
         </form>
         <div class="actions">
-          <button class="btn filled" form="levels-form">{icon("save")}儲存設定</button>
+          <button class="btn filled" form="levels-form" data-savebar-hide="levels-form">{icon("save")}儲存設定</button>
         </div>
 
         <section class="card danger-zone">
@@ -1234,7 +1251,7 @@ class Dashboard:
                     f'<div class="lb-side-body">{inner}</div></details>')
 
         side = ""
-        if viewer and viewer.guild_permissions.manage_guild:
+        if self.can_manage(viewer):
             side += side_card("管理員工具", f"""
               <div class="lb-tools">
               <a class="lb-tool" href="/guild/{guild.id}/levels">
@@ -1509,8 +1526,9 @@ class Dashboard:
 
     async def bot_page(self, request: web.Request) -> web.Response:
         sess = self.require_session(request)
-        guild, _ = await self.manageable_guild(request, sess)
+        guild, member = await self.manageable_guild(request, sess)
         disabled = settings.get_disabled_commands(guild.id)
+        admin_card = self.bot_admin_card(guild, member)
 
         groups: dict[str, list[dict]] = {}
         for cmd in sorted(self.command_list(), key=lambda c: c.get("order", 99)):  # sorted 是穩定排序，組內保持原順序
@@ -1555,8 +1573,9 @@ class Dashboard:
           <div><h1 class="headline">機器人設定</h1>
           <p class="supporting">{e(SECTION_DESC["bot"])}</p></div>
         </div>
-        <form method="post" action="/guild/{guild.id}/bot" id="bot-form">
+        <form method="post" action="/guild/{guild.id}/bot" id="bot-form" data-savebar>
           <input type="hidden" name="csrf" value="{sess["csrf"]}">
+          {admin_card}
           <section class="card">
             <h2 class="title-m">斜線指令</h2>
             <p class="body-m supporting">依功能分類。關閉的指令會從這個伺服器的指令列表中移除，其他伺服器不受影響；
@@ -1571,15 +1590,67 @@ class Dashboard:
           </section>
         </form>
         <div class="actions">
-          <button class="btn filled" form="bot-form">{icon("save")}儲存設定</button>
+          <button class="btn filled" form="bot-form" data-savebar-hide="bot-form">{icon("save")}儲存設定</button>
         </div>"""
         return await self.guild_page(request, sess, guild, "bot", body, "bot")
+
+    @staticmethod
+    def role_is_manager(role: discord.Role) -> bool:
+        """身分組本身有「管理員」或「管理伺服器」權限。
+        身分組的原始權限只勾「管理員」時 manage_guild 不會跟著打開，所以兩個都要看。"""
+        return role.permissions.administrator or role.permissions.manage_guild
+
+    @staticmethod
+    def role_chip(role: discord.Role) -> str:
+        color = f' style="color:{role.color}"' if role.color.value else ""
+        return (f'<span class="picker-chip static">{icon("alternate_email")}'
+                f'<span class="picker-name"{color}>{e(role.name)}</span></span>')
+
+    def bot_admin_card(self, guild: discord.Guild, member: discord.Member) -> str:
+        """機器人設定頁的「機器人管理員」區塊。只有真的有「管理伺服器」權限的人可以修改，避免被指定的人自己再加人。"""
+        roles = [r for r in reversed(guild.roles) if not r.is_default()]
+        auto = [r for r in roles if self.role_is_manager(r)]
+        chosen = settings.get_bot_admin_roles(guild.id)
+        auto_chips = "".join(self.role_chip(r) for r in auto) or '<span class="supporting body-s">沒有身分組有這個權限</span>'
+        if self.is_server_manager(member):
+            boxes = "".join(
+                f'<label class="check" data-kind="role" data-label="{e(r.name)}"'
+                f'{f' data-color="{r.color}"' if r.color.value else ""}><input type="checkbox" name="admin_role_ids" value="{r.id}"'
+                f'{" checked" if r.id in chosen else ""}><span>@{e(r.name)}</span></label>'
+                for r in roles if r not in auto)
+            extra = (f'<input type="hidden" name="admin_roles_form" value="1">'
+                     f'<div class="checks" data-picker="身分組">{boxes}</div>')
+        else:
+            chips = "".join(self.role_chip(r) for r in roles if r.id in chosen and r not in auto)
+            extra = (f'<div class="picker-box static">{chips or '<span class="supporting body-s">沒有指定</span>'}</div>'
+                     f'<span class="helper admin-hint">{icon("lock")}只有擁有「管理伺服器」權限的成員可以修改這個設定。</span>')
+        return f"""
+          <section class="card">
+            <h2 class="title-m">機器人管理員</h2>
+            <p class="body-m supporting">機器人管理員可以登入這個網頁後台，管理這個伺服器的機器人設定。
+            擁有「管理伺服器」或「管理員」權限的身分組會自動成為機器人管理員，你也可以在下方指定其他身分組。</p>
+            <div class="banner warn admin-warn">{icon("warning")}<span>機器人管理員可以修改這裡所有的機器人設定，請只指定信任的身分組。</span></div>
+            <div class="field"><label>管理員身分組</label>
+              <div class="picker-box static">{auto_chips}</div>
+              <span class="helper admin-hint">{icon("info")}擁有「管理伺服器」或「管理員」權限的身分組，會自動成為機器人管理員。</span></div>
+            <div class="field"><label>其他機器人管理員身分組</label>
+              {extra}
+              <span class="helper admin-hint">{icon("info")}即使這些身分組在 Discord 沒有管理權限，也會被視為機器人管理員。</span></div>
+          </section>"""
 
     async def bot_save(self, request: web.Request) -> web.Response:
         sess = self.require_session(request)
         guild, member = await self.manageable_guild(request, sess)
         form = await request.post()
         self.check_csrf(sess, form)
+
+        if form.get("admin_roles_form") and self.is_server_manager(member):
+            valid = {r.id for r in guild.roles if not r.is_default() and not self.role_is_manager(r)}
+            chosen = {int(v) for v in form.getall("admin_role_ids", []) if str(v).isdigit()} & valid
+            if chosen != settings.get_bot_admin_roles(guild.id):
+                settings.set_bot_admin_roles(guild.id, chosen)
+                names = [r.name for r in guild.roles if r.id in chosen]
+                log.info("%s 在網頁後台更新了 %s 的機器人管理員身分組：%s", member, guild.name, "、".join(names) or "無")
 
         all_names = {c["name"] for c in self.command_list()}
         enabled = {str(v) for v in form.getall("enabled", [])}

@@ -152,6 +152,7 @@ body:has(.drawer) { --page-max:1580px; }
             display:inline-flex; align-items:center; justify-content:center; cursor:pointer; }
 .icon-btn:hover { background:color-mix(in srgb, var(--on-surface) 8%, transparent); }
 .actions { display:flex; gap:12px; flex-wrap:wrap; margin-top:8px; }
+.actions[hidden], .actions > [hidden] { display:none; }
 .actions form { margin:0; }
 .row-between { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; margin-bottom:16px; }
 .row-between h2 { margin:0; }
@@ -748,6 +749,7 @@ a.track-title:hover { text-decoration:underline; }
 .gl-role { font-size:11px; font-weight:700; padding:2px 8px; border-radius:6px;
            background:color-mix(in srgb, var(--primary) 18%, transparent); color:var(--primary); }
 .gl-role.manager { background:var(--surface-container-highest); color:var(--on-surface-variant); }
+.gl-role.bot-admin { background:color-mix(in srgb, var(--tertiary-container) 70%, transparent); color:var(--on-tertiary-container); }
 .gl-action { flex-shrink:0; display:inline-flex; align-items:center; gap:6px; font-size:13px; font-weight:500; white-space:nowrap; }
 .gl-action .ms { font-size:18px; }
 .gl-action.manage { color:var(--primary); padding:6px 4px; }
@@ -758,4 +760,27 @@ a.track-title:hover { text-decoration:underline; }
   .gl-grid { grid-template-columns:minmax(0,1fr); gap:10px; }
   .gl-row { min-height:68px; padding:10px 14px; gap:12px; }
   .gl-icon { width:44px; height:44px; }
+}
+
+/* 機器人設定：機器人管理員 */
+.admin-warn { margin:12px 0 20px; }
+.picker-box.static { cursor:default; min-height:52px; }
+.picker-box.static:hover { border-color:var(--outline); }
+.helper.admin-hint { display:flex; align-items:flex-start; gap:6px; margin:8px 4px 0; }
+.helper.admin-hint .ms { font-size:16px; line-height:16px; flex:none; }
+
+/* 底部儲存條（有未儲存的變更時才出現） */
+.savebar { position:fixed; z-index:30; left:16px; right:16px; bottom:20px;
+           display:flex; align-items:center; gap:8px; padding:10px 12px 10px 20px; border-radius:16px;
+           background:var(--surface-container-highest); color:var(--on-surface);
+           box-shadow:0 6px 24px rgba(0,0,0,.35); border:1px solid var(--outline-variant);
+           transform:translateY(calc(100% + 40px)); opacity:0; visibility:hidden;
+           transition:transform .25s cubic-bezier(.2,0,0,1), opacity .2s, visibility 0s .25s; }
+.savebar.show { transform:translateY(0); opacity:1; visibility:visible; transition:transform .25s cubic-bezier(.2,0,0,1), opacity .2s; }
+.savebar-text { flex:1; min-width:0; font-weight:500; }
+body.has-savebar .content { padding-bottom:120px; }
+body.has-savebar .snackbar { display:none; }
+@media (max-width: 600px) {
+  .savebar { bottom:12px; padding:10px 10px 10px 16px; }
+  .savebar-text { font-size:13px; }
 }
