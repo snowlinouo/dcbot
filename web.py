@@ -14,6 +14,7 @@ import logging
 import re
 import secrets
 import time
+from pathlib import Path
 from urllib.parse import quote, urlencode
 
 import aiohttp
@@ -30,6 +31,7 @@ API = "https://discord.com/api/v10"
 SESSION_COOKIE = "dcbot_session"
 STATE_COOKIE = "dcbot_oauth_state"
 SESSION_TTL = 7 * 24 * 3600
+STATIC_DIR = Path(__file__).resolve().parent / "static"  # 網頁圖標等靜態檔案
 
 # Bot 需要的權限（邀請連結用）
 BOT_PERMISSIONS = discord.Permissions(
@@ -293,6 +295,9 @@ class Dashboard:
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{e(title)} · 機器人後台</title>
+<link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
+<link rel="icon" type="image/png" sizes="256x256" href="/static/favicon.png">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Roboto+Mono:wght@400;700&family=Noto+Sans+TC:wght@400;500;700&family=Noto+Sans+SC:wght@400;500;700&family=Noto+Sans+JP:wght@400;500;700&family=Noto+Sans+KR:wght@400;500;700&display=swap">
@@ -1253,6 +1258,9 @@ class Dashboard:
         log.info("%s 在網頁後台操作 %s 的音樂：%s", member, guild.name, message)
         return web.json_response({"ok": True, "message": message, "state": self.music.web_state(guild)})
 
+    async def favicon(self, request: web.Request) -> web.FileResponse:
+        return web.FileResponse(STATIC_DIR / "favicon-32.png", headers={"Content-Type": "image/png"})
+
     def make_app(self) -> web.Application:
         app = web.Application()
         app.add_routes([
@@ -1279,6 +1287,8 @@ class Dashboard:
             web.get("/guild/{guild_id}/bot", self.bot_page),
             web.post("/guild/{guild_id}/bot", self.bot_save),
             web.post("/guild/{guild_id}/toggle/{feature}", self.feature_toggle),
+            web.get("/favicon.ico", self.favicon),
+            web.static("/static", STATIC_DIR),
         ])
         return app
 
