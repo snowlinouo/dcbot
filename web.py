@@ -473,17 +473,33 @@ class Dashboard:
         echo_on, emoji, channels = self.echo_effective(guild.id)
         echo_detail = f"觸發表情：{e(emoji) if emoji else '任何表情'}　·　{f'{len(channels)} 個頻道' if channels else '所有頻道'}"
 
+        music = self.music
+        if not music:
+            music_detail = "音樂功能沒有載入"
+        elif not (ms_state := music.web_state(guild))["ffmpeg"]:
+            music_detail = "主機沒有安裝 ffmpeg，暫時無法播放"
+        elif not ms_state["active"]:
+            music_detail = "目前沒有在播放"
+        else:
+            cur, queue = ms_state["current"], ms_state["queue"]
+            parts = [f"正在播放：{e(cur['title'])}" if cur else "沒有正在播放的歌曲"]
+            if ms_state.get("channel"):
+                parts.append(f"🔊 {e(ms_state['channel']['name'])}")
+            parts.append(f"佇列 {len(queue)} 首")
+            music_detail = "　·　".join(parts)
+
         status = {
             "members": (bool(on_events) and members_master, e(m_detail)),
             "echo": (echo_on, echo_detail),
+            "music": (None, music_detail),  # None：沒有啟用開關
         }
         cards = ""
         for key, ic, label, desc in SECTIONS[1:]:
             if key not in status:
                 continue
             on, detail = status[key]
-            # 點狀態標籤就能切換啟用 / 停用
-            chip = f"""
+            # 點狀態標籤就能切換啟用 / 停用（沒有開關的功能不顯示）
+            chip = "" if on is None else f"""
               <form method="post" action="/guild/{guild.id}/toggle/{key}" class="chip-form">
                 <input type="hidden" name="csrf" value="{sess["csrf"]}">
                 <button class="chip status toggle{" on" if on else ""}" aria-pressed="{"true" if on else "false"}"
@@ -1433,6 +1449,7 @@ body:has(.two-col) { --page-max:1580px; }
 .feature-icon .ms { font-size:26px; }
 .detail { color:var(--on-surface-variant); margin:12px 0 0; flex:1; }
 .feature-foot { display:flex; align-items:center; justify-content:space-between; margin-top:20px; }
+.feature-foot > .btn:only-child { margin-left:auto; }
 
 /* 按鈕 */
 .btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; height:40px; padding:0 24px 0 16px;
