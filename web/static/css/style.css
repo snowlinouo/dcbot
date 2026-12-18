@@ -720,3 +720,37 @@ a.track-title:hover { text-decoration:underline; }
   .cmd-row-head { flex-direction:column; align-items:flex-start; gap:4px; }
   .cmd-total { display:none; }
 }
+
+/* ───── 首頁伺服器列表 ───── */
+.content.solo:has(.gl-page) { max-width:1080px; width:100%; }
+.gl-top { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
+.gl-top .headline { margin:0; }
+.gl-heading { display:flex; align-items:center; gap:8px; font-size:17px; font-weight:700; margin:24px 0 12px; }
+.gl-count { font-size:12px; font-weight:700; min-width:22px; height:22px; padding:0 7px; border-radius:11px; display:inline-flex;
+            align-items:center; justify-content:center; background:var(--surface-container-highest); color:var(--on-surface-variant); }
+.gl-divider { border:0; border-top:1px solid var(--outline-variant); margin:28px 0 0; }
+.gl-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap:12px; }
+.gl-row { min-width:0; }
+.gl-row { display:flex; align-items:center; gap:14px; min-height:76px; padding:12px 16px; border-radius:14px; text-decoration:none;
+          color:var(--on-surface); background:var(--surface-container); border:1px solid transparent; transition:background .15s, border-color .15s; }
+.gl-row:hover { background:var(--surface-container-high); }
+.gl-row.invite { background:none; border:1px dashed var(--outline-variant); }
+.gl-row.invite:hover { background:var(--surface-container-low); border-color:var(--outline); }
+.gl-icon { width:48px; height:48px; border-radius:50%; flex-shrink:0; object-fit:cover; background:var(--surface-container-highest);
+           color:var(--on-surface-variant); display:flex; align-items:center; justify-content:center; font-size:15px; font-weight:500; }
+.gl-text { flex:1; min-width:0; display:flex; flex-direction:column; align-items:flex-start; gap:6px; }
+.gl-name { max-width:100%; font-size:15px; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gl-role { font-size:11px; font-weight:700; padding:2px 8px; border-radius:6px;
+           background:color-mix(in srgb, var(--primary) 18%, transparent); color:var(--primary); }
+.gl-role.manager { background:var(--surface-container-highest); color:var(--on-surface-variant); }
+.gl-action { flex-shrink:0; display:inline-flex; align-items:center; gap:6px; font-size:13px; font-weight:500; white-space:nowrap; }
+.gl-action .ms { font-size:18px; }
+.gl-action.manage { color:var(--primary); padding:6px 4px; }
+.gl-action.invite { height:34px; padding:0 12px; border-radius:8px; background:var(--surface-container-highest); color:var(--on-surface); }
+.gl-row.invite:hover .gl-action.invite { background:var(--secondary-container); color:var(--on-secondary-container); }
+.gl-empty { margin:0; }
+@media (max-width: 600px) {
+  .gl-grid { grid-template-columns:minmax(0,1fr); gap:10px; }
+  .gl-row { min-height:68px; padding:10px 14px; gap:12px; }
+  .gl-icon { width:44px; height:44px; }
+}

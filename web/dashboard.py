@@ -383,27 +383,47 @@ class Dashboard:
             </section>""")
 
         managed, invitable = await self.list_guilds(sess)
-        cards = "".join(f"""
-            <a class="card guild-card" href="/guild/{g.id}">
-              {avatar(g.icon.url if g.icon else None, g.name)}
-              <span class="title-m">{e(g.name)}</span>
-              <span class="btn tonal sm">{icon("settings")}管理</span>
-            </a>""" for g in managed) or '<p class="supporting">沒有可以管理的伺服器。</p>'
+        info = {g["id"]: g for g in sess["guilds"]}
 
-        invites = ""
-        if invitable:
-            invites = '<h2 class="title-l section-gap">Bot 尚未加入的伺服器</h2><div class="grid">' + "".join(f"""
-                <a class="card guild-card outlined" href="{e(self.invite_url(g['id']))}" target="_blank" rel="noopener">
-                  {avatar(f"https://cdn.discordapp.com/icons/{g['id']}/{g['icon']}.png?size=128" if g.get('icon') else None, g['name'])}
-                  <span class="title-m">{e(g['name'])}</span>
-                  <span class="btn outlined sm">{icon("add")}邀請 Bot</span>
-                </a>""" for g in invitable) + "</div>"
+        def role_badge(gid: str) -> str:
+            g = info.get(gid, {})
+            if g.get("owner"):
+                label, cls = "擁有者", "owner"
+            elif int(g.get("permissions", 0)) & 0x8:
+                label, cls = "管理員", "admin"
+            else:
+                label, cls = "管理伺服器", "manager"
+            return f'<span class="gl-role {cls}">{label}</span>'
+
+        def row(gid: str, name: str, icon_url: str | None, href: str, action: str, joined: bool) -> str:
+            ext = "" if joined else ' target="_blank" rel="noopener"'
+            return f"""
+            <a class="gl-row{"" if joined else " invite"}" href="{e(href)}"{ext}>
+              {avatar(icon_url, name, "gl-icon")}
+              <span class="gl-text"><span class="gl-name">{e(name)}</span>{role_badge(gid)}</span>
+              {action}
+            </a>"""
+
+        joined = "".join(row(str(g.id), g.name, g.icon.with_size(128).url if g.icon else None, f"/guild/{g.id}",
+                             f'<span class="gl-action manage">{icon("settings")}管理</span>', True)
+                         for g in managed) or '<p class="supporting gl-empty">Bot 還沒加入你能管理的伺服器。</p>'
+        pending = "".join(row(g["id"], g["name"],
+                              f"https://cdn.discordapp.com/icons/{g['id']}/{g['icon']}.png?size=128" if g.get("icon") else None,
+                              self.invite_url(g["id"]), f'<span class="gl-action invite">{icon("add")}邀請機器人</span>', False)
+                          for g in invitable)
+        invites = (f'<hr class="gl-divider"><h2 class="gl-heading">還沒加入<span class="gl-count">{len(invitable)}</span></h2>'
+                   f'<div class="gl-grid">{pending}</div>') if invitable else ""
 
         return self.page("選擇伺服器", f"""
-            <h1 class="headline">選擇伺服器</h1>
-            <p class="supporting">選擇要管理的伺服器。</p>
-            <div class="grid">{cards}</div>
-            {invites}""", sess)
+            <div class="gl-page">
+              <div class="gl-top">
+                <h1 class="headline">選擇伺服器</h1>
+                <a class="btn outlined sm" href="/login" title="重新從 Discord 讀取伺服器列表">{icon("refresh")}重新讀取</a>
+              </div>
+              <h2 class="gl-heading">Bot 已加入<span class="gl-count">{len(managed)}</span></h2>
+              <div class="gl-grid">{joined}</div>
+              {invites}
+            </div>""", sess)
 
     async def login(self, request: web.Request) -> web.Response:
         state = secrets.token_urlsafe(24)
@@ -454,7 +474,8 @@ class Dashboard:
         token = secrets.token_urlsafe(32)
         self.sessions[token] = {
             "user": {"id": user["id"], "name": user.get("global_name") or user["username"], "avatar_url": avatar_url},
-            "guilds": [{"id": g["id"], "name": g["name"], "icon": g.get("icon"), "permissions": g.get("permissions", 0)}
+            "guilds": [{"id": g["id"], "name": g["name"], "icon": g.get("icon"), "permissions": g.get("permissions", 0),
+                        "owner": bool(g.get("owner"))}
                        for g in guilds] if isinstance(guilds, list) else [],
             "csrf": secrets.token_urlsafe(24),
             "expires": time.time() + SESSION_TTL,
