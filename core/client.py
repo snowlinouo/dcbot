@@ -7,7 +7,7 @@ from discord.ext import commands
 
 from core import config
 from core import settings
-from core.tree import BotTree
+from core.tree import PERMISSION_NAMES, BotTree
 
 log = logging.getLogger("dcbot")
 
@@ -17,6 +17,8 @@ EXTENSIONS = [
     "cogs.members",     # 成員異動訊息、/歡迎
     "cogs.moderation",  # 禁言 / 踢出 / 停權
     "cogs.music",       # 音樂播放（YouTube / Spotify / Bilibili）
+    "cogs.levels",      # 等級系統：經驗值、升級公告、身分組獎勵、排行榜
+    "cogs.help",        # /help 指令列表
 ]
 
 
@@ -77,17 +79,25 @@ class DCBot(commands.Bot):
             return False
 
     def command_list(self) -> list[dict]:
-        """給網頁後台「機器人設定」顯示用的指令清單。"""
+        """所有斜線指令的說明（網頁後台「機器人設定」、指令介紹頁、/help 共用），依分類排序。"""
         result = []
         for cmd in self.tree.get_commands():
             subs = [f"{c.name}：{c.description}" for c in getattr(cmd, "commands", [])]
-            for param in getattr(cmd, "parameters", []):  # 有選項的參數（例如 /歡迎 的「動作」）
-                subs += [f"{param.display_name}：{choice.name}" for choice in param.choices]
+            params = []
+            for param in getattr(cmd, "parameters", []):
+                choices = [choice.name for choice in param.choices]
+                subs += [f"{param.display_name}：{c}" for c in choices]  # 有選項的參數（例如 /歡迎 的「動作」）
+                params.append({"name": param.display_name, "description": param.description,
+                               "required": param.required, "choices": choices})
+            usage = " ".join([f"/{cmd.name}"] + [f"<{p['name']}>" if p["required"] else f"[{p['name']}]" for p in params])
+            perms = getattr(cmd, "default_permissions", None)
+            perm_list = [PERMISSION_NAMES.get(name, name) for name, on in perms if on] if perms else []
             # 指令所屬功能模組（Cog）的 category；沒設定的歸到「其他」
             category, cat_icon, order = getattr(getattr(cmd, "binding", None), "category", ("其他", "more_horiz", 99))
             result.append({"name": cmd.name, "description": cmd.description, "subcommands": subs,
+                           "params": params, "usage": usage, "permissions": perm_list,
                            "category": category, "icon": cat_icon, "order": order})
-        return result
+        return sorted(result, key=lambda c: c["order"])  # 穩定排序：同一分類內保持定義的順序
 
     # ───────────── 網頁後台 ─────────────
 

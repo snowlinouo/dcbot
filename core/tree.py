@@ -10,7 +10,8 @@ from core import settings
 log = logging.getLogger("dcbot")
 
 PERMISSION_NAMES = {"administrator": "管理員", "moderate_members": "禁言成員", "kick_members": "踢出成員",
-                    "ban_members": "停權成員", "manage_webhooks": "管理 Webhook"}
+                    "ban_members": "停權成員", "manage_webhooks": "管理 Webhook",
+                    "manage_guild": "管理伺服器", "manage_roles": "管理身分組"}
 
 
 def perm_names(perms: list[str]) -> str:

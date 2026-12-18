@@ -22,6 +22,7 @@ import aiohttp
 import discord
 from aiohttp import web
 
+from services import levels as lv
 from services import member_events
 from services import music_sources as ms
 from core import settings
@@ -31,6 +32,7 @@ log = logging.getLogger("dcbot")
 API = "https://discord.com/api/v10"
 SESSION_COOKIE = "dcbot_session"
 STATE_COOKIE = "dcbot_oauth_state"
+NEXT_COOKIE = "dcbot_login_next"  # 登入後要回到的頁面（例如排行榜）
 SESSION_TTL = 7 * 24 * 3600
 STATIC_DIR = Path(__file__).resolve().parent / "static"  # CSS、JS、圖片
 
@@ -52,6 +54,7 @@ BOT_PERMISSIONS = discord.Permissions(
     send_messages_in_threads=True,
     read_message_history=True,
     manage_webhooks=True,
+    manage_roles=True,         # 等級：身分組獎勵
     connect=True,  # 音樂：加入語音頻道
     speak=True,    # 音樂：播放
     embed_links=True,          # Embed 卡片
@@ -62,12 +65,14 @@ BOT_PERMISSIONS = discord.Permissions(
 )
 
 ECHO_CHANNEL_TYPES = (discord.TextChannel, discord.VoiceChannel, discord.StageChannel, discord.ForumChannel)
+LEADERBOARD_PAGE_SIZE = 50
 
 # 左側導覽列的功能頁：(網址代號, Material Symbols 圖示, 名稱, 說明)
 SECTIONS = [
     ("", "dashboard", "總覽", ""),
     ("members", "group", "成員異動訊息", "成員加入、離開、被禁言、踢出、停權時自動發送訊息，可附加 Embed 卡片。"),
     ("echo", "add_reaction", "反應複誦", "成員對訊息按指定表情時，Bot 用該成員的頭像與暱稱把訊息再發一次。"),
+    ("levels", "military_tech", "等級", "成員發訊息得到經驗值升級，到達指定等級自動給身分組，還有公開的排行榜。"),
     ("music", "music_note", "音樂", "查看和控制正在播放的音樂與播放佇列，也可以直接搜尋歌曲點播。"),
     ("webhooks", "webhook", "Webhook 管理", "反應複誦是透過 Webhook 發送訊息的。可以在這裡刪除 Bot 建立的 Webhook 或清除快取。"),
     ("bot", "settings", "機器人設定", "設定這個伺服器可以使用哪些斜線指令。"),
@@ -92,10 +97,22 @@ NOTICES = {
     "feature_off": "已停用「{n}」，各項設定都會保留，重新啟用就會恢復",
     "pick_event": "請先開啟至少一種訊息（選一個分頁，勾選「啟用」並選擇發送頻道後儲存）",
     "commands_saved": "指令設定已儲存，Discord 的指令列表已更新（用戶端可能要幾秒才會刷新）",
+    "levels_reset": "已清除 {n} 位成員的經驗值",
     "sync_failed": "設定已儲存，但更新 Discord 指令列表失敗，請稍後再儲存一次",
 }
 
 e = html.escape
+
+
+def safe_next(path: str) -> str | None:
+    """只接受站內路徑（/ 開頭、不是 // 開頭），避免登入後被導到別的網站。"""
+    if path.startswith("/") and not path.startswith("//") and "\\" not in path and len(path) <= 300:
+        return path
+    return None
+
+
+def login_link(next_path: str | None) -> str:
+    return "/login" + (f"?{urlencode({'next': next_path})}" if next_path else "")
 
 
 def redirect(url: str) -> web.Response:
@@ -111,6 +128,26 @@ def avatar(url: str | None, name: str, cls: str = "gicon") -> str:
     if url:
         return f'<img class="{cls}" src="{e(url)}" alt="">'
     return f'<span class="{cls}">{e(name[:1])}</span>'
+
+
+def compact(n: int) -> str:
+    """排行榜用的精簡數字：12345 → 1.2萬、123456789 → 1.2億。"""
+    if n >= 100_000_000:
+        return f"{n / 100_000_000:.1f}".rstrip("0").rstrip(".") + "億"
+    if n >= 10_000:
+        return f"{n / 10_000:.1f}".rstrip("0").rstrip(".") + "萬"
+    return f"{n:,}"
+
+
+def channel_kind(ch) -> str:
+    """頻道類型，選擇器用來顯示對應的圖示。"""
+    if isinstance(ch, discord.VoiceChannel):
+        return "voice"
+    if isinstance(ch, discord.StageChannel):
+        return "stage"
+    if isinstance(ch, discord.ForumChannel):
+        return "forum"
+    return "text"
 
 
 def category_label(ch) -> str:
@@ -241,12 +278,18 @@ class Dashboard:
     # ───────────── 版面 ─────────────
 
     def page(self, title: str, body: str, sess: dict | None = None, *, notice: str = "",
-             drawer: str = "", extra_js: str = "") -> web.Response:
+             drawer: str = "", extra_js: str = "", login_next: str | None = None) -> web.Response:
+        """login_next：沒登入時右上角顯示「登入」按鈕，登入後回到這個網址。"""
         user_area = ""
+        if not sess and login_next:
+            user_area = (f'<div class="topbar-user"><a class="btn text sm all-guilds" href="/command" title="指令介紹">'
+                         f'{icon("menu_book")}<span>指令</span></a>'
+                         f'<a class="btn filled sm" href="{e(login_link(login_next))}">{icon("login")}登入</a></div>')
         if sess:
             u = sess["user"]
             user_area = f"""
             <div class="topbar-user">
+              <a class="btn text sm all-guilds" href="/command" title="指令介紹">{icon("menu_book")}<span>指令</span></a>
               <a class="btn text sm all-guilds" href="/" title="所有伺服器">{icon("apps")}<span>所有伺服器</span></a>
               <span class="topbar-divider"></span>
               <img class="avatar" src="{e(u['avatar_url'])}" alt="">
@@ -336,6 +379,7 @@ class Dashboard:
               <h1 class="display">機器人後台</h1>
               <p class="supporting">用 Discord 帳號登入，管理你擁有「管理伺服器」權限的伺服器設定。</p>
               <a class="btn filled" href="/login">{icon("login")}使用 Discord 登入</a>
+              <a class="btn text hero-link" href="/command">{icon("menu_book")}查看指令介紹</a>
             </section>""")
 
         managed, invitable = await self.list_guilds(sess)
@@ -374,6 +418,11 @@ class Dashboard:
         resp = redirect(url)
         resp.set_cookie(STATE_COOKIE, state, max_age=600, httponly=True, samesite="Lax",
                         secure=self.secure_cookies)
+        if next_path := safe_next(request.query.get("next", "")):
+            resp.set_cookie(NEXT_COOKIE, next_path, max_age=600, httponly=True, samesite="Lax",
+                            secure=self.secure_cookies)
+        else:
+            resp.del_cookie(NEXT_COOKIE)
         return resp
 
     async def callback(self, request: web.Request) -> web.Response:
@@ -412,7 +461,8 @@ class Dashboard:
         }
         log.info("網頁後台登入：%s (%s)", self.sessions[token]["user"]["name"], user["id"])
 
-        resp = redirect("/")
+        resp = redirect(safe_next(request.cookies.get(NEXT_COOKIE, "")) or "/")
+        resp.del_cookie(NEXT_COOKIE)
         resp.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL, httponly=True, samesite="Lax",
                         secure=self.secure_cookies)
         resp.del_cookie(STATE_COOKIE)
@@ -460,9 +510,13 @@ class Dashboard:
             parts.append(f"佇列 {len(queue)} 首")
             music_detail = "　·　".join(parts)
 
+        levels_cfg = settings.get_levels(guild.id)
+        levels_detail = f"{settings.leaderboard_count(guild.id):,} 位成員上榜　·　經驗值倍率 x{levels_cfg['multiplier']:g}"
+
         status = {
             "members": (bool(on_events) and members_master, e(m_detail)),
             "echo": (echo_on, echo_detail),
+            "levels": (levels_cfg["enabled"], e(levels_detail)),
             "music": (None, music_detail),  # None：沒有啟用開關
         }
         cards = ""
@@ -514,6 +568,10 @@ class Dashboard:
             enabled, emoji, channels = self.echo_effective(guild.id)
             settings.set_echo(guild.id, emoji=emoji, channel_ids=sorted(channels), enabled=not enabled)
             now_on = not enabled
+        elif feature == "levels":
+            cfg = settings.get_levels(guild.id)
+            cfg["enabled"] = now_on = not cfg["enabled"]
+            settings.set_levels(guild.id, cfg)
         elif feature == "members":
             any_event = any(settings.get_event(guild.id, k)["enabled"] for k, _, _ in member_events.EVENTS)
             master = settings.get_feature(guild.id, "members")
@@ -862,6 +920,456 @@ class Dashboard:
 
         log.info("%s 在網頁後台更新了 %s 的反應複誦設定", member, guild.name)
         raise web.HTTPFound(f"/guild/{guild.id}/echo?msg=saved")
+
+    # ───────────── 等級 ─────────────
+
+    def level_role_options(self, guild: discord.Guild, selected: int | None) -> str:
+        """身分組獎勵的下拉選單：Bot 不能指派的身分組（在 Bot 之上、整合身分組）不能選。"""
+        opts = ['<option value="">選擇身分組…</option>']
+        for role in reversed(guild.roles):
+            if role.is_default():
+                continue
+            ok = role.is_assignable()
+            opts.append(f'<option value="{role.id}"{" selected" if role.id == selected else ""}{"" if ok else " disabled"}>'
+                        f'@{e(role.name)}{"" if ok else "（Bot 無法指派）"}</option>')
+        return "".join(opts)
+
+    def reward_row(self, guild: discord.Guild, level: int | str = "", role_id: int | None = None) -> str:
+        return f"""<div class="reward-row">
+          <div class="field reward-level"><label>等級</label>
+            <input type="number" name="reward_level" min="1" max="1000" value="{e(str(level))}" placeholder="例：5"></div>
+          <div class="field reward-role"><label>身分組</label>
+            <select name="reward_role">{self.level_role_options(guild, role_id)}</select></div>
+          <button type="button" class="icon-btn danger" data-remove-reward title="移除" aria-label="移除">{icon("close")}</button>
+        </div>"""
+
+    async def levels_page(self, request: web.Request) -> web.Response:
+        sess = self.require_session(request)
+        guild, _ = await self.manageable_guild(request, sess)
+        cfg = settings.get_levels(guild.id)
+        me = guild.me
+        csrf = f'<input type="hidden" name="csrf" value="{sess["csrf"]}">'
+
+        def radio(name: str, value: str, current: str, title: str, desc: str = "") -> str:
+            return (f'<label class="radio-row"><input type="radio" name="{name}" value="{value}"'
+                    f'{" checked" if value == current else ""}><span><span class="title-s">{title}</span>'
+                    + (f'<span class="body-s supporting block">{desc}</span>' if desc else "") + "</span></label>")
+
+        announce_opts = "".join(f'<option value="{k}"{" selected" if k == cfg["announce"] else ""}>{n}</option>'
+                                for k, n in lv.ANNOUNCE_MODES.items())
+        channel_opts = ['<option value="">選擇頻道…</option>']
+        for ch in guild.text_channels:
+            p = ch.permissions_for(me)
+            ok = p.view_channel and p.send_messages
+            channel_opts.append(f'<option value="{ch.id}"{" selected" if ch.id == cfg["announce_channel_id"] else ""}'
+                                f'{"" if ok else " disabled"}>{e(category_label(ch))}#{e(ch.name)}'
+                                f'{"" if ok else "（Bot 無法發言）"}</option>')
+        var_chips = "".join(f'<button type="button" class="chip assist var-chip" data-insert="{k}" title="{e(d)}">'
+                            f'<code>{k}</code>{e(d)}</button>' for k, d in lv.VARIABLES)
+
+        rewards = settings.get_level_rewards(guild.id)
+        reward_rows = "".join(self.reward_row(guild, level, role) for level, role in rewards)
+        warns = ""
+        if rewards and not me.guild_permissions.manage_roles:
+            warns = (f'<div class="banner warn">{icon("warning")}<span>Bot 沒有「管理身分組」權限，沒辦法發身分組獎勵。'
+                     f'請到「伺服器設定 → 身分組」給 Bot 這個權限，並把 Bot 的身分組拉到獎勵身分組之上。</span></div>')
+
+        step = lv.MULTIPLIERS.index(cfg["multiplier"])
+        last = len(lv.MULTIPLIERS) - 1
+        mult_labels = "".join(f'<span class="{"on" if i == step else ""}" style="left:{100 * i / last:g}%">x{m:g}</span>'
+                              for i, m in enumerate(lv.MULTIPLIERS))
+        role_boxes = "".join(
+            f'<label class="check" data-kind="role" data-label="{e(r.name)}"'
+            f'{f' data-color="{r.color}"' if r.color.value else ""}><input type="checkbox" name="role_ids" value="{r.id}"'
+            f'{" checked" if r.id in cfg["role_ids"] else ""}><span>@{e(r.name)}</span></label>'
+            for r in reversed(guild.roles) if not r.is_default())
+        channel_boxes = "".join(
+            f'<label class="check" data-kind="{channel_kind(ch)}" data-label="{e(ch.name)}"'
+            f' data-group="{e(ch.category.name) if getattr(ch, "category", None) else ""}">'
+            f'<input type="checkbox" name="channel_ids" value="{ch.id}"'
+            f'{" checked" if ch.id in cfg["channel_ids"] else ""}><span>{e(category_label(ch))}#{e(ch.name)}</span></label>'
+            for ch in guild.channels if isinstance(ch, ECHO_CHANNEL_TYPES))
+        ranked = settings.leaderboard_count(guild.id)
+        board = f"/leaderboard/{guild.id}"
+
+        body = f"""
+        <div class="page-head">
+          <div class="head-icon">{icon("military_tech")}</div>
+          <div><h1 class="headline">等級</h1>
+          <p class="supporting">{e(SECTION_DESC["levels"])}</p></div>
+        </div>
+        {warns}
+        <form method="post" action="/guild/{guild.id}/levels" id="levels-form">
+          {csrf}
+          <section class="card">
+            <label class="switch-row">
+              <span><span class="title-m">啟用等級系統</span>
+              <span class="body-m supporting block">成員每則訊息得到 15～25 經驗值（每分鐘最多一次），從 L 級升到下一級需要 5L² + 50L + 100 經驗值。</span></span>
+              <input type="checkbox" class="switch" name="enabled" role="switch"{" checked" if cfg["enabled"] else ""}>
+            </label>
+            <div class="row-actions">
+              <a class="btn tonal sm" href="{board}" target="_blank" rel="noopener">{icon("leaderboard")}查看排行榜（{ranked} 人）</a>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2 class="title-m">升級公告</h2>
+            <p class="body-m supporting">成員升級時發送的訊息。</p>
+            <div class="grid-2">
+              <div class="field"><label for="f_announce">發送到</label>
+                <select id="f_announce" name="announce">{announce_opts}</select></div>
+              <div class="field" id="announce-channel-field"><label for="f_announce_channel">頻道</label>
+                <select id="f_announce_channel" name="announce_channel_id">{"".join(channel_opts)}</select></div>
+            </div>
+            <div class="field"><label for="f_level_message">公告訊息</label>
+              <textarea id="f_level_message" name="message" rows="3" maxlength="{lv.MESSAGE_MAX_LENGTH}">{e(cfg["message"])}</textarea></div>
+            <span class="helper flush">點一下插入參數：</span>
+            <div class="var-chips">{var_chips}</div>
+          </section>
+
+          <section class="card">
+            <h2 class="title-m">身分組獎勵</h2>
+            <p class="body-m supporting">成員到達指定等級時自動得到身分組。</p>
+            <div class="radio-group">
+              {radio("reward_mode", "stack", cfg["reward_mode"], "累積之前的獎勵", "成員可以同時擁有多個獎勵身分組")}
+              {radio("reward_mode", "highest", cfg["reward_mode"], "移除之前的獎勵", "成員只保留最高等級的獎勵身分組")}
+            </div>
+            <div id="rewards">{reward_rows}</div>
+            <button type="button" class="btn tonal sm" id="add-reward">{icon("add")}新增獎勵</button>
+            <label class="switch-row compact">
+              <span>成員失去經驗值、等級下降後，移除不再符合的獎勵（通常是使用 /移除經驗值 後）</span>
+              <input type="checkbox" class="switch" name="remove_on_loss" role="switch"{" checked" if cfg["remove_on_loss"] else ""}>
+            </label>
+          </section>
+
+          <section class="card">
+            <h2 class="title-m">經驗值倍率</h2>
+            <p class="body-m supporting">調整成員得到經驗值的速度，改變升級難度。</p>
+            <div class="mult-slider" style="--f:{step / last:g}">
+              <div class="mult-labels" aria-hidden="true">{mult_labels}</div>
+              <input type="range" name="multiplier_step" min="0" max="{last}" step="1" value="{step}"
+                     aria-label="經驗值倍率" aria-valuetext="x{cfg["multiplier"]:g}"
+                     data-values="{",".join(f"{m:g}" for m in lv.MULTIPLIERS)}">
+            </div>
+          </section>
+
+          <section class="card">
+            <h2 class="title-m">無經驗值身分組</h2>
+            <p class="body-m supporting">設定哪些身分組的成員不會得到經驗值。</p>
+            <div class="radio-group">
+              {radio("role_mode", "deny", cfg["role_mode"], "允許所有身分組得到經驗值，除了勾選的")}
+              {radio("role_mode", "allow", cfg["role_mode"], "只有勾選的身分組會得到經驗值")}
+            </div>
+            <div class="checks" data-picker="身分組">{role_boxes}</div>
+          </section>
+
+          <section class="card">
+            <h2 class="title-m">無經驗值的頻道</h2>
+            <p class="body-m supporting">設定在哪些頻道發言不會得到經驗值（討論串跟著它所在的頻道）。</p>
+            <div class="radio-group">
+              {radio("channel_mode", "deny", cfg["channel_mode"], "允許所有頻道，除了勾選的")}
+              {radio("channel_mode", "allow", cfg["channel_mode"], "只有勾選的頻道")}
+            </div>
+            <div class="checks" data-picker="頻道">{channel_boxes}</div>
+          </section>
+
+          <section class="card">
+            <label class="switch-row">
+              <span><span class="title-m">公開排行榜</span>
+              <span class="body-m supporting block">開啟：任何人用連結就能看排行榜。關閉：要用 Discord 登入、而且是這個伺服器的成員才能看。</span></span>
+              <input type="checkbox" class="switch" name="leaderboard_public" role="switch"{" checked" if cfg["leaderboard_public"] else ""}>
+            </label>
+          </section>
+        </form>
+        <div class="actions">
+          <button class="btn filled" form="levels-form">{icon("save")}儲存設定</button>
+        </div>
+
+        <section class="card danger-zone">
+          <h2 class="title-m">重設經驗值</h2>
+          <p class="body-m supporting">清除這個伺服器所有成員的經驗值和訊息數，排行榜會清空。已經發出的身分組獎勵不會自動拿掉。</p>
+          <form method="post" action="/guild/{guild.id}/levels/reset" data-confirm="確定要清除 {e(guild.name)} 所有成員的經驗值嗎？這個動作無法復原。">
+            {csrf}
+            <button class="btn outlined danger">{icon("restart_alt")}清除所有經驗值</button>
+          </form>
+        </section>
+        <template id="reward-template">{self.reward_row(guild)}</template>"""
+        return await self.guild_page(request, sess, guild, "levels", body, "levels")
+
+    async def levels_save(self, request: web.Request) -> web.Response:
+        sess = self.require_session(request)
+        guild, member = await self.manageable_guild(request, sess)
+        form = await request.post()
+        self.check_csrf(sess, form)
+
+        def ids(name: str, valid: set[int]) -> list[int]:
+            return sorted({int(v) for v in form.getall(name, []) if str(v).isdigit()} & valid)
+
+        channel_raw = str(form.get("announce_channel_id", ""))
+        announce_channel = int(channel_raw) if channel_raw.isdigit() and guild.get_channel(int(channel_raw)) else None
+        step = str(form.get("multiplier_step", ""))
+        multiplier = lv.MULTIPLIERS[int(step)] if step.isdigit() and int(step) < len(lv.MULTIPLIERS) else 1.0
+        cfg = {
+            "enabled": form.get("enabled") == "on",
+            "announce": str(form.get("announce", "")),
+            "announce_channel_id": announce_channel,
+            "message": str(form.get("message", "")).replace("\r\n", "\n").strip()[:lv.MESSAGE_MAX_LENGTH],
+            "multiplier": multiplier,
+            "reward_mode": str(form.get("reward_mode", "")),
+            "remove_on_loss": form.get("remove_on_loss") == "on",
+            "role_mode": str(form.get("role_mode", "")),
+            "role_ids": ids("role_ids", {r.id for r in guild.roles if not r.is_default()}),
+            "channel_mode": str(form.get("channel_mode", "")),
+            "channel_ids": ids("channel_ids", {ch.id for ch in guild.channels if isinstance(ch, ECHO_CHANNEL_TYPES)}),
+            "leaderboard_public": form.get("leaderboard_public") == "on",
+        }
+        settings.set_levels(guild.id, cfg)
+
+        rewards = set()
+        for level, role in zip(form.getall("reward_level", []), form.getall("reward_role", [])):
+            level, role = str(level).strip(), str(role)
+            if level.isdigit() and 1 <= int(level) <= 1000 and role.isdigit() and guild.get_role(int(role)):
+                rewards.add((int(level), int(role)))
+        settings.set_level_rewards(guild.id, sorted(rewards))
+        log.info("%s 在網頁後台更新了 %s 的等級設定", member, guild.name)
+        raise web.HTTPFound(f"/guild/{guild.id}/levels?msg=saved")
+
+    async def levels_reset(self, request: web.Request) -> web.Response:
+        sess = self.require_session(request)
+        guild, member = await self.manageable_guild(request, sess)
+        self.check_csrf(sess, await request.post())
+        n = settings.reset_levels(guild.id)
+        log.info("%s 在網頁後台清除了 %s 的所有經驗值（%d 人）", member, guild.name, n)
+        raise web.HTTPFound(f"/guild/{guild.id}/levels?msg=levels_reset&n={n}")
+
+    # ───────────── 排行榜（公開頁面） ─────────────
+
+    async def leaderboard_page(self, request: web.Request) -> web.Response:
+        try:
+            guild = self.client.get_guild(int(request.match_info["guild_id"]))
+        except ValueError:
+            guild = None
+        if guild is None:
+            raise web.HTTPNotFound(text="找不到這個伺服器的排行榜。")
+        cfg = settings.get_levels(guild.id)
+        sess = self.get_session(request)
+        if not cfg["leaderboard_public"]:
+            in_guild = sess and any(str(g["id"]) == str(guild.id) for g in sess["guilds"])
+            if not in_guild:
+                body = f"""
+                <section class="card hero">
+                  {avatar(guild.icon.url if guild.icon else None, guild.name, "gicon xl")}
+                  <h1 class="headline">{e(guild.name)} 排行榜</h1>
+                  <p class="supporting">這個排行榜只開放給伺服器成員，請先用 Discord 登入。</p>
+                  {"" if sess else f'<a class="btn filled" href="{e(login_link(request.path))}">{icon("login")}使用 Discord 登入</a>'}
+                </section>"""
+                return self.page(f"{guild.name} 排行榜", body, sess, login_next=request.path)
+
+        per_page = LEADERBOARD_PAGE_SIZE
+        total = settings.leaderboard_count(guild.id)
+        pages = max(1, -(-total // per_page))
+        try:
+            page_no = min(pages, max(1, int(request.query.get("page", "1"))))
+        except ValueError:
+            page_no = 1
+        rows = settings.leaderboard(guild.id, per_page, (page_no - 1) * per_page)
+
+        viewer = await self.get_member(guild, int(sess["user"]["id"])) if sess else None
+        viewer_id = viewer.id if viewer else None
+
+        items = []
+        for row in rows:
+            m = guild.get_member(row["user_id"])
+            name = m.display_name if m else (row["name"] or "已離開的成員")
+            avatar_url = m.display_avatar.replace(size=128).url if m else row["avatar"]
+            level, current, needed = lv.level_info(row["xp"])
+            pct = round(100 * current / needed)
+            rank = row["rank"]
+            cls = "lb-row" + (f" top top{rank}" if rank <= 3 else "") + (" me" if row["user_id"] == viewer_id else "")
+            items.append(f"""
+            <li class="{cls}">
+              <span class="lb-rank">{rank}</span>
+              {avatar(avatar_url or None, name, "lb-avatar")}
+              <span class="lb-name">{e(name)}</span>
+              <span class="lb-stat" title="{row["messages"]:,} 則訊息">{compact(row["messages"])}</span>
+              <span class="lb-stat" title="{row["xp"]:,} 經驗值">{compact(row["xp"])}</span>
+              <span class="lb-level" style="--p:{pct}" title="等級 {level}：{current:,} / {needed:,} XP">{level}</span>
+            </li>""")
+        if not items:
+            items.append('<li class="lb-empty">還沒有人得到經驗值，在伺服器多聊天就會出現在這裡！</li>')
+
+        pager = ""
+        if pages > 1:
+            prev_link = (f'<a class="btn text sm" href="?page={page_no - 1}">{icon("chevron_left")}上一頁</a>'
+                         if page_no > 1 else '<span></span>')
+            next_link = (f'<a class="btn text sm" href="?page={page_no + 1}">下一頁{icon("chevron_right")}</a>'
+                         if page_no < pages else '<span></span>')
+            pager = f'<nav class="lb-pager">{prev_link}<span class="body-m supporting">第 {page_no} / {pages} 頁</span>{next_link}</nav>'
+
+        def side_card(title: str, inner: str, open_: bool = True, cls: str = "") -> str:
+            """右側欄的可收合卡片（點標題收合 / 展開）。"""
+            return (f'<details class="card lb-side{" " + cls if cls else ""}"{" open" if open_ else ""}>'
+                    f'<summary><span class="lb-side-title">{title}</span>{icon("expand_more", "lb-chevron")}</summary>'
+                    f'<div class="lb-side-body">{inner}</div></details>')
+
+        side = ""
+        if viewer and viewer.guild_permissions.manage_guild:
+            side += side_card("管理員工具", f"""
+              <div class="lb-tools">
+              <a class="lb-tool" href="/guild/{guild.id}/levels">
+                <span class="lb-tool-icon">{icon("tune")}</span>
+                <span class="lb-tool-text"><span class="lb-tool-title">等級設定</span>
+                  <span class="lb-tool-desc">升級公告、身分組獎勵、倍率</span></span>
+                {icon("chevron_right", "lb-tool-go")}</a>
+              <form method="post" action="/guild/{guild.id}/levels/reset"
+                    data-confirm="確定要清除 {e(guild.name)} 所有成員的經驗值嗎？這個動作無法復原。">
+                <input type="hidden" name="csrf" value="{sess["csrf"]}">
+                <button class="lb-tool danger">
+                  <span class="lb-tool-icon">{icon("restart_alt")}</span>
+                  <span class="lb-tool-text"><span class="lb-tool-title">重設所有經驗值</span>
+                    <span class="lb-tool-desc">清空排行榜，無法復原</span></span>
+                  {icon("chevron_right", "lb-tool-go")}</button>
+              </form>
+              </div>""")
+        if viewer:
+            info = settings.get_member_level(guild.id, viewer.id)
+            level, current, needed = lv.level_info(info["xp"])
+            side += side_card("我的等級", f"""
+              <div class="rank-card">
+                {avatar(viewer.display_avatar.replace(size=128).url, viewer.display_name, "rank-avatar")}
+                <div class="rank-main">
+                  <div class="rank-top"><span class="rank-name">{e(viewer.display_name)}</span>
+                    <span class="rank-nums"><span class="lb-label">排名</span><b>#{info["rank"] or "-"}</b>
+                    <span class="lb-label">等級</span><b class="rank-level">{level}</b></span></div>
+                  <div class="rank-bar"><span style="width:{round(100 * current / needed)}%"></span></div>
+                  <div class="rank-xp">{current:,} / {needed:,} XP</div>
+                </div>
+              </div>""")
+        rate = "" if cfg["multiplier"] == 1 else f"（目前經驗值倍率 x{cfg['multiplier']:g}）"
+        side += side_card("如何運作", f"""
+              <p>當你在傳訊息時，每分鐘將隨機給予你 15～25 經驗值{rate}。</p>
+              <p>為了防止洗版，每位使用者每分鐘只能獲得一次經驗值。</p>
+              <p>在這個伺服器內，你可以輸入 <code>/等級</code> 來看你的等級和排行。</p>""",
+                          open_=not viewer, cls="lb-help")
+
+        status = "" if cfg["enabled"] else '<p class="body-s supporting">等級系統目前已停用，暫時不會累積經驗值。</p>'
+        # 橫幅：有伺服器橫幅就用；沒有的話用伺服器圖示模糊放大當背景
+        if guild.banner:
+            banner_cls, banner_url = "lb-banner image", guild.banner.with_size(1024).url
+        elif guild.icon:
+            banner_cls, banner_url = "lb-banner blur", guild.icon.with_size(256).url
+        else:
+            banner_cls, banner_url = "lb-banner", ""
+        banner_style = f' style="--banner:url(&quot;{e(banner_url)}&quot;)"' if banner_url else ""
+        body = f"""
+        <div class="lb">
+          <div class="{banner_cls}"{banner_style}>
+            {'<div class="lb-banner-bg"></div>' if banner_url else ""}
+            {avatar(guild.icon.url if guild.icon else None, guild.name, "lb-guild-icon")}
+          </div>
+          <div class="lb-title"><h1 class="headline">{e(guild.name)}</h1>
+            <p class="supporting">等級排行榜 · {total:,} 位成員上榜</p>{status}</div>
+          <div class="lb-cols">
+            <div class="lb-main">
+              <div class="lb-header">
+                <span class="lb-h-member" title="成員">{icon("person")}</span>
+                <span class="lb-stat" title="訊息數">{icon("chat_bubble")}</span>
+                <span class="lb-stat" title="經驗值">{icon("bolt")}</span>
+                <span class="lb-h-level" title="等級">{icon("military_tech")}</span>
+              </div>
+              <ol class="lb-list">{"".join(items)}</ol>
+              {pager}
+            </div>
+            <aside class="lb-aside">{side}</aside>
+          </div>
+        </div>"""
+        return self.page(f"{guild.name} 排行榜", body, sess, login_next=request.path_qs)
+
+    # ───────────── 指令介紹（公開頁面） ─────────────
+
+    async def commands_redirect(self, request: web.Request) -> web.Response:
+        raise web.HTTPFound("/command")
+
+    async def commands_page(self, request: web.Request) -> web.Response:
+        sess = self.get_session(request)
+        cmds = self.command_list()
+        groups: dict[str, list[dict]] = {}
+        for c in cmds:
+            groups.setdefault(c.get("category", "其他"), []).append(c)
+
+        nav = [f'<button type="button" class="cmd-mod active" data-cat="all">{icon("apps")}'
+               f'<span class="cmd-mod-name">全部分類</span><span class="cmd-mod-count">{len(cmds)}</span></button>']
+        rows = []
+        for i, (category, items) in enumerate(groups.items()):
+            cat_icon = items[0].get("icon", "more_horiz")
+            nav.append(f'<button type="button" class="cmd-mod" data-cat="{i}">{icon(cat_icon)}'
+                       f'<span class="cmd-mod-name">{e(category)}</span><span class="cmd-mod-count">{len(items)}</span></button>')
+            for c in items:
+                perms = c.get("permissions") or []
+                requires = ("".join(f'<span class="cmd-req"><span class="cmd-req-who">使用者</span>{e(p)}</span>' for p in perms)
+                            or '<span class="cmd-req everyone"><span class="cmd-req-who">使用者</span>所有人都能用</span>')
+                params = ""
+                if c.get("params"):
+                    items_html = []
+                    for p in c["params"]:
+                        choices = "".join(f'<span class="cmd-choice">{e(ch)}</span>' for ch in p["choices"])
+                        items_html.append(f"""
+                        <li class="cmd-param">
+                          <code>{e(p["name"])}</code><span class="cmd-tag{" req" if p["required"] else ""}">{"必填" if p["required"] else "選填"}</span>
+                          <span class="cmd-param-desc">{e(p["description"])}</span>
+                          {f'<div class="cmd-choices">{choices}</div>' if choices else ""}
+                        </li>""")
+                    params = f'<div class="cmd-label">參數</div><ul class="cmd-params">{"".join(items_html)}</ul>'
+                search = " ".join([c["name"], c["description"], category] + [p["name"] for p in c.get("params", [])])
+                desc = c["description"].split("（需要")[0]  # 權限另外列在「需要權限」
+                rows.append(f"""
+                <article class="cmd-row" id="cmd-{e(c["name"])}" data-cat="{i}" data-search="{e(search.lower())}">
+                  <header class="cmd-row-head">
+                    <h3 class="cmd-name">/{e(c["name"])}</h3>
+                    <span class="cmd-where">{icon(cat_icon)}{e(category)}</span>
+                  </header>
+                  <div class="cmd-row-body">
+                    <div class="cmd-info">
+                      <p class="cmd-desc">{e(desc)}</p>
+                      {params}
+                      <div class="cmd-label">需要權限</div>
+                      <div class="cmd-reqs">{requires}</div>
+                    </div>
+                    <div class="cmd-usage-col">
+                      <div class="cmd-label">用法</div>
+                      <div class="cmd-usage"><code>{e(c.get("usage") or "/" + c["name"])}</code>
+                        <button type="button" class="icon-btn sm cmd-copy" data-copy="/{e(c["name"])}" title="複製指令"
+                                aria-label="複製 /{e(c["name"])}">{icon("content_copy")}</button></div>
+                    </div>
+                  </div>
+                </article>""")
+
+        body = f"""
+        <div class="cmd-page">
+          <div class="page-head">
+            <div class="head-icon">{icon("menu_book")}</div>
+            <div><h1 class="headline">指令介紹</h1>
+            <p class="supporting">Bot 的所有斜線指令，包含用法、參數和需要的權限。在 Discord 輸入 <code>/help</code> 也可以查看。</p></div>
+          </div>
+          <div class="cmd-layout">
+            <nav class="cmd-mods" aria-label="指令分類">
+              <div class="cmd-label">分類</div>
+              {"".join(nav)}
+            </nav>
+            <div class="cmd-main">
+              <div class="cmd-toolbar">
+                <div class="cmd-search">{icon("search")}<input type="search" id="cmd-search" placeholder="搜尋指令、說明或參數…"
+                     autocomplete="off" aria-label="搜尋指令"></div>
+                <span class="cmd-total" id="cmd-total">{len(cmds)} 個指令</span>
+              </div>
+              <div class="cmd-list">{"".join(rows)}</div>
+              <p class="cmd-empty" id="cmd-empty" hidden>找不到符合的指令。</p>
+              <p class="body-s supporting cmd-note">「需要權限」是預設值，伺服器管理員可以在 Discord 的「伺服器設定 → 整合」調整誰能使用；
+              也可以在網頁後台的「機器人設定」關掉不需要的指令。</p>
+            </div>
+          </div>
+        </div>"""
+        return self.page("指令介紹", body, sess, extra_js="commands", login_next="/command")
 
     # ───────────── Webhook 管理 ─────────────
 
@@ -1275,6 +1783,12 @@ class Dashboard:
             web.get("/guild/{guild_id}/bot", self.bot_page),
             web.post("/guild/{guild_id}/bot", self.bot_save),
             web.post("/guild/{guild_id}/toggle/{feature}", self.feature_toggle),
+            web.get("/guild/{guild_id}/levels", self.levels_page),
+            web.post("/guild/{guild_id}/levels", self.levels_save),
+            web.post("/guild/{guild_id}/levels/reset", self.levels_reset),
+            web.get("/leaderboard/{guild_id}", self.leaderboard_page),
+            web.get("/command", self.commands_page),
+            web.get("/commands", self.commands_redirect),
             web.get("/favicon.ico", self.favicon),
             web.static("/static", STATIC_DIR),
         ])

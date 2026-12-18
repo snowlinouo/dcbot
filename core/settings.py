@@ -8,6 +8,9 @@
   disabled_commands  停用的斜線指令（最上層指令名稱，例如「歡迎」）
   guild_features     功能總開關（沒有這一列 = 開啟）；關閉時保留各項設定
   guild_music        音樂音量（沒有這一列 = 預設值）；下次播放也沿用
+  level_config       等級系統設定：config 是 JSON（格式見 services/levels.py）
+  level_rewards      等級的身分組獎勵：到達 level 級時給 role_id
+  member_levels      成員的經驗值、訊息數、上次得到經驗值的時間（冷卻用），以及最後看到的暱稱和頭像（排行榜用）
 
 斜線指令和網頁後台都透過這個模組讀寫，所以兩邊的設定是同一份。
 舊版的 data/settings.json（或更舊的 welcome.json）會在第一次啟動時自動匯入，
@@ -21,6 +24,7 @@ import logging
 import sqlite3
 from pathlib import Path
 
+from services import levels as lv
 from services import member_events
 
 log = logging.getLogger("dcbot")
@@ -34,7 +38,7 @@ _LEGACY_FILES = [DATA_DIR / "settings.json", ROOT / "settings.json", DATA_DIR / 
 DEFAULT_WELCOME = member_events.DEFAULTS["join"]["content"]
 WELCOME_MAX_LENGTH = 1800
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2：新增等級系統的資料表
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS guild_events (
     guild_id INTEGER NOT NULL,
@@ -67,6 +71,27 @@ CREATE TABLE IF NOT EXISTS guild_music (
     guild_id INTEGER PRIMARY KEY,
     volume   INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS level_config (
+    guild_id INTEGER PRIMARY KEY,
+    config   TEXT    NOT NULL
+);
+CREATE TABLE IF NOT EXISTS level_rewards (
+    guild_id INTEGER NOT NULL,
+    level    INTEGER NOT NULL,
+    role_id  INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, level, role_id)
+);
+CREATE TABLE IF NOT EXISTS member_levels (
+    guild_id   INTEGER NOT NULL,
+    user_id    INTEGER NOT NULL,
+    xp         INTEGER NOT NULL DEFAULT 0,
+    messages   INTEGER NOT NULL DEFAULT 0,
+    last_xp_at REAL    NOT NULL DEFAULT 0,
+    name       TEXT    NOT NULL DEFAULT '',
+    avatar     TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (guild_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS member_levels_rank ON member_levels (guild_id, xp DESC);
 """
 
 _conn: sqlite3.Connection | None = None
@@ -266,3 +291,108 @@ def get_music_volume(guild_id: int, default: int) -> int:
 def set_music_volume(guild_id: int, percent: int) -> None:
     with _tx() as db:
         db.execute("INSERT OR REPLACE INTO guild_music VALUES (?, ?)", (guild_id, int(percent)))
+
+
+# ---------- 等級系統 ----------
+
+def get_levels(guild_id: int) -> dict:
+    """等級系統設定（沒設定過就是預設值，enabled=False）。"""
+    row = _db().execute("SELECT config FROM level_config WHERE guild_id = ?", (guild_id,)).fetchone()
+    return lv.normalize(json.loads(row[0]) if row else None)
+
+
+def set_levels(guild_id: int, cfg: dict) -> None:
+    with _tx() as db:
+        db.execute("INSERT OR REPLACE INTO level_config VALUES (?, ?)",
+                   (guild_id, json.dumps(lv.normalize(cfg), ensure_ascii=False)))
+
+
+def get_level_rewards(guild_id: int) -> list[tuple[int, int]]:
+    """身分組獎勵 [(等級, 身分組 ID)]，依等級排序。"""
+    return [tuple(r) for r in _db().execute(
+        "SELECT level, role_id FROM level_rewards WHERE guild_id = ? ORDER BY level, role_id", (guild_id,))]
+
+
+def set_level_rewards(guild_id: int, rewards: list[tuple[int, int]]) -> None:
+    with _tx() as db:
+        db.execute("DELETE FROM level_rewards WHERE guild_id = ?", (guild_id,))
+        db.executemany("INSERT OR IGNORE INTO level_rewards VALUES (?, ?, ?)",
+                       [(guild_id, int(level), int(role)) for level, role in rewards])
+
+
+def _member_row(guild_id: int, user_id: int) -> dict:
+    row = _db().execute("SELECT xp, messages, last_xp_at, name, avatar FROM member_levels "
+                        "WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)).fetchone()
+    keys = ("xp", "messages", "last_xp_at", "name", "avatar")
+    return dict(zip(keys, row)) if row else dict(zip(keys, (0, 0, 0.0, "", "")))
+
+
+def get_member_level(guild_id: int, user_id: int) -> dict:
+    """成員的 {xp, messages, last_xp_at, name, avatar, rank}；rank 是排名（沒有經驗值則為 None）。"""
+    info = _member_row(guild_id, user_id)
+    info["rank"] = member_rank(guild_id, user_id) if info["xp"] > 0 else None
+    return info
+
+
+def member_rank(guild_id: int, user_id: int) -> int | None:
+    db = _db()
+    row = db.execute("SELECT xp FROM member_levels WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)).fetchone()
+    if not row or row[0] <= 0:
+        return None
+    # 經驗值一樣時，先達到的（user_id 較小的）排前面，跟排行榜的順序一致
+    return db.execute("SELECT COUNT(*) FROM member_levels WHERE guild_id = ? AND (xp > ? OR (xp = ? AND user_id < ?))",
+                      (guild_id, row[0], row[0], user_id)).fetchone()[0] + 1
+
+
+def record_message(guild_id: int, user_id: int, *, name: str, avatar: str, now: float,
+                   multiplier: float, can_earn: bool) -> tuple[int, int]:
+    """記錄一則訊息：訊息數 +1，冷卻時間過了而且可以得到經驗值就加經驗值。回傳 (原本的經驗值, 現在的經驗值)。"""
+    with _tx() as db:
+        row = db.execute("SELECT xp, last_xp_at FROM member_levels WHERE guild_id = ? AND user_id = ?",
+                         (guild_id, user_id)).fetchone()
+        old_xp, last = row if row else (0, 0.0)
+        gained = lv.roll_xp(multiplier) if can_earn and now - last >= lv.COOLDOWN else 0
+        db.execute("""INSERT INTO member_levels (guild_id, user_id, xp, messages, last_xp_at, name, avatar)
+                      VALUES (?, ?, ?, 1, ?, ?, ?)
+                      ON CONFLICT (guild_id, user_id) DO UPDATE SET
+                        xp = xp + excluded.xp, messages = messages + 1,
+                        last_xp_at = CASE WHEN excluded.xp > 0 THEN excluded.last_xp_at ELSE last_xp_at END,
+                        name = excluded.name, avatar = excluded.avatar""",
+                   (guild_id, user_id, gained, now if gained else 0.0, name, avatar))
+    return old_xp, old_xp + gained
+
+
+def add_member_xp(guild_id: int, user_id: int, amount: int, *, name: str = "", avatar: str = "") -> tuple[int, int]:
+    """給予（amount > 0）或移除（amount < 0）經驗值，最少 0。回傳 (原本的經驗值, 現在的經驗值)。"""
+    with _tx() as db:
+        row = db.execute("SELECT xp FROM member_levels WHERE guild_id = ? AND user_id = ?",
+                         (guild_id, user_id)).fetchone()
+        old = row[0] if row else 0
+        new = max(0, min(lv.MAX_XP, old + amount))
+        db.execute("""INSERT INTO member_levels (guild_id, user_id, xp, name, avatar) VALUES (?, ?, ?, ?, ?)
+                      ON CONFLICT (guild_id, user_id) DO UPDATE SET xp = excluded.xp,
+                        name = CASE WHEN excluded.name != '' THEN excluded.name ELSE name END,
+                        avatar = CASE WHEN excluded.avatar != '' THEN excluded.avatar ELSE avatar END""",
+                   (guild_id, user_id, new, name, avatar))
+    return old, new
+
+
+def leaderboard(guild_id: int, limit: int = 50, offset: int = 0) -> list[dict]:
+    """排行榜：經驗值由高到低（只列出經驗值大於 0 的成員）。"""
+    rows = _db().execute("SELECT user_id, xp, messages, name, avatar FROM member_levels "
+                         "WHERE guild_id = ? AND xp > 0 ORDER BY xp DESC, user_id LIMIT ? OFFSET ?",
+                         (guild_id, limit, offset))
+    return [{"rank": offset + i + 1, "user_id": uid, "xp": xp, "messages": msgs, "name": name, "avatar": avatar}
+            for i, (uid, xp, msgs, name, avatar) in enumerate(rows)]
+
+
+def leaderboard_count(guild_id: int) -> int:
+    return _db().execute("SELECT COUNT(*) FROM member_levels WHERE guild_id = ? AND xp > 0", (guild_id,)).fetchone()[0]
+
+
+def reset_levels(guild_id: int, user_id: int | None = None) -> int:
+    """清除整個伺服器（或某個成員）的經驗值與訊息數。回傳清除的成員數。"""
+    with _tx() as db:
+        if user_id is None:
+            return db.execute("DELETE FROM member_levels WHERE guild_id = ?", (guild_id,)).rowcount
+        return db.execute("DELETE FROM member_levels WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)).rowcount
