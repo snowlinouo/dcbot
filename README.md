@@ -332,11 +332,20 @@ Embed 卡片請到網頁後台編輯。
 - `TARGET_EMOJI`、`ALLOWED_CHANNEL_IDS` 只是**預設值**；在網頁後台儲存過某個伺服器的反應複誦設定後，那個伺服器就改用網頁上的設定。
 - 頻道 ID：Discord 設定 → 進階 → 開啟「開發者模式」，再對頻道按右鍵 →「複製頻道 ID」。
 
-### `data/settings.json`
+### `data/dcbot.db`（SQLite 資料庫）
 
-網頁後台和 `/歡迎` 改的設定都存在這裡，每個伺服器各自一份，重開 Bot 也會保留。不需要手動編輯。
+網頁後台和斜線指令改的設定都存在這裡，每個伺服器各自一份，重開 Bot 也會保留。不需要手動編輯。
 
-- 舊版放在專案根目錄的 `settings.json` 會在啟動時自動搬到 `data/`。
+| 資料表 | 內容 |
+|---|---|
+| `guild_events` | 成員異動訊息（每種事件一列，內容是 JSON） |
+| `guild_echo`、`echo_channels` | 反應複誦的開關、表情、限定頻道 |
+| `disabled_commands` | 停用的斜線指令 |
+| `guild_features` | 功能總開關 |
+| `guild_music` | 音樂音量 |
+
+- **備份**：Bot 沒在執行時，直接複製 `data\dcbot.db` 就是完整備份。要查看內容可以用 [DB Browser for SQLite](https://sqlitebrowser.org/)。
+- **從舊版升級**：第一次啟動時會自動匯入舊的 `settings.json`（`data\` 或專案根目錄都可以），原檔改名成 `settings.json.imported` 保留。
 - 舊版的歡迎詞會自動變成「加入」訊息（保留原本的文字，Embed 先關閉）；舊的變數 `{name}`、`{count}` 也還能用。
 
 `.env`、`data/` 都已列在 `.gitignore`，不會被上傳到 GitHub。
@@ -349,7 +358,7 @@ Embed 卡片請到網頁後台編輯。
 bot.py                   進入點（python bot.py / scripts\start.bat 啟動）
 core/                    核心
   config.py              讀取 .env
-  settings.py            讀寫 data/settings.json
+  settings.py            讀寫設定資料庫 data/dcbot.db（SQLite）
   client.py              Bot 本體：載入功能模組、同步斜線指令、啟動網頁後台
   tree.py                斜線指令的共用處理（停用的指令、錯誤訊息）
 cogs/                    各功能模組（discord.py 的 Cog）
@@ -369,7 +378,7 @@ scripts/
   start.bat              Windows 一鍵啟動（有視窗）
   autostart.bat          開機自動執行用（背景執行，紀錄寫到 logs\bot.log）
   stop.bat               停止 Bot
-data/                    執行時產生（不會上傳）：settings.json、bot.lock
+data/                    執行時產生（不會上傳）：dcbot.db（設定資料庫）、bot.lock
 logs/                    開機自動執行的紀錄（不會上傳）
 ```
 

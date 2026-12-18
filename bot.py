@@ -5,7 +5,7 @@ Discord 機器人的進入點：執行 `python bot.py`（或雙擊 scripts/start
   bot.py                  進入點（本檔）
   core/                   核心
     config.py             讀取 .env 設定
-    settings.py           每個伺服器的設定（data/settings.json）
+    settings.py           每個伺服器的設定（SQLite：data/dcbot.db）
     client.py             Bot 本體：載入功能模組、同步斜線指令、啟動網頁後台
     tree.py               斜線指令的共用處理（停用指令、錯誤訊息）
   cogs/                   斜線指令與事件（每個功能一個檔案）
@@ -20,7 +20,7 @@ Discord 機器人的進入點：執行 `python bot.py`（或雙擊 scripts/start
     dashboard.py          頁面與 API
     static/               CSS、JS、圖片
   scripts/                start.bat / stop.bat / autostart.bat
-  data/                   執行時產生的資料（settings.json、bot.lock）
+  data/                   執行時產生的資料（dcbot.db、bot.lock）
 """
 
 import logging

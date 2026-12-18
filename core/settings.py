@@ -1,23 +1,24 @@
 """
-每個伺服器各自的設定，存在 data/settings.json（以伺服器 ID 為 key）。
+每個伺服器各自的設定，存在 SQLite 資料庫 data/dcbot.db。
 
-結構：
-{
-  "123456789012345678": {
-    "events":  {"join": {...}, "leave": {...}, ...}   成員異動訊息（格式見 services/member_events.py）
-    "echo":    {"enabled": true, "emoji": "➕", "channel_ids": [123, 456]},
-    "disabled_commands": ["刪除webhook"],
-    "features": {"members": false}                    功能總開關（沒寫 = 開啟）；關閉時保留各項設定
-    "music":   {"volume": 35}                          音樂音量（沒寫 = 預設值）；下次播放也沿用
-  }
-}
+資料表：
+  guild_events       成員異動訊息：每個伺服器每種事件一列，config 是 JSON（格式見 services/member_events.py）
+  guild_echo         反應複誦：enabled、emoji（沒有這一列 = 使用 .env 的 TARGET_EMOJI / ALLOWED_CHANNEL_IDS）
+  echo_channels      反應複誦只在這些頻道運作（沒有任何一列 = 所有頻道）
+  disabled_commands  停用的斜線指令（最上層指令名稱，例如「歡迎」）
+  guild_features     功能總開關（沒有這一列 = 開啟）；關閉時保留各項設定
+  guild_music        音樂音量（沒有這一列 = 預設值）；下次播放也沿用
 
-沒有 "echo" 的伺服器會使用 .env 的 TARGET_EMOJI / ALLOWED_CHANNEL_IDS 當預設值。
 斜線指令和網頁後台都透過這個模組讀寫，所以兩邊的設定是同一份。
+舊版的 data/settings.json（或更舊的 welcome.json）會在第一次啟動時自動匯入，
+原檔改名成 *.imported 保留備份。
 """
+
+from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 from pathlib import Path
 
 from services import member_events
@@ -26,79 +27,161 @@ log = logging.getLogger("dcbot")
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"  # 執行時產生的資料（不會上傳到 GitHub）
-SETTINGS_FILE = DATA_DIR / "settings.json"
-_OLD_SETTINGS_FILE = ROOT / "settings.json"  # 舊版放在專案根目錄
-_LEGACY_WELCOME_FILE = DATA_DIR / "welcome.json"  # 更舊版只存歡迎詞的檔案
+DB_FILE = DATA_DIR / "dcbot.db"
+# 舊版的 JSON 設定檔，依序尋找，找到就匯入
+_LEGACY_FILES = [DATA_DIR / "settings.json", ROOT / "settings.json", DATA_DIR / "welcome.json", ROOT / "welcome.json"]
 
 DEFAULT_WELCOME = member_events.DEFAULTS["join"]["content"]
 WELCOME_MAX_LENGTH = 1800
 
+SCHEMA_VERSION = 1
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS guild_events (
+    guild_id INTEGER NOT NULL,
+    event    TEXT    NOT NULL,
+    config   TEXT    NOT NULL,
+    PRIMARY KEY (guild_id, event)
+);
+CREATE TABLE IF NOT EXISTS guild_echo (
+    guild_id INTEGER PRIMARY KEY,
+    enabled  INTEGER NOT NULL,
+    emoji    TEXT    NOT NULL
+);
+CREATE TABLE IF NOT EXISTS echo_channels (
+    guild_id   INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, channel_id)
+);
+CREATE TABLE IF NOT EXISTS disabled_commands (
+    guild_id INTEGER NOT NULL,
+    command  TEXT    NOT NULL,
+    PRIMARY KEY (guild_id, command)
+);
+CREATE TABLE IF NOT EXISTS guild_features (
+    guild_id INTEGER NOT NULL,
+    feature  TEXT    NOT NULL,
+    enabled  INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, feature)
+);
+CREATE TABLE IF NOT EXISTS guild_music (
+    guild_id INTEGER PRIMARY KEY,
+    volume   INTEGER NOT NULL
+);
+"""
 
-def _load() -> dict[str, dict]:
-    if not SETTINGS_FILE.exists() and _OLD_SETTINGS_FILE.exists():
-        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _OLD_SETTINGS_FILE.replace(SETTINGS_FILE)
-        log.info("已將 settings.json 搬到 %s", SETTINGS_FILE.parent.name)
-    try:
-        return json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        pass
-    except (OSError, json.JSONDecodeError) as e:
-        log.error("讀取 %s 失敗：%s（將使用空白設定）", SETTINGS_FILE.name, e)
-        return {}
-
-    # 從舊版 welcome.json 搬過來
-    try:
-        legacy = json.loads(_LEGACY_WELCOME_FILE.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    data = {gid: {"welcome": cfg} for gid, cfg in legacy.items()}
-    log.info("已將 %s 的歡迎詞設定搬到 %s", _LEGACY_WELCOME_FILE.name, SETTINGS_FILE.name)
-    _write(data)
-    return data
+_conn: sqlite3.Connection | None = None
 
 
-def _write(data: dict) -> None:
-    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = SETTINGS_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(SETTINGS_FILE)  # 先寫暫存檔再取代，避免寫到一半當機導致檔案損毀
+def open_db(path: str | Path = DB_FILE) -> sqlite3.Connection:
+    """開啟（或建立）資料庫。第一次使用設定時會自動以 DB_FILE 開啟；測試可以傳 ":memory:"。"""
+    global _conn
+    if _conn is not None:
+        _conn.close()
+    new = str(path) != ":memory:" and not Path(path).exists()
+    if new:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    # autocommit：每個寫入函式自己用 with _tx() 包成一筆交易
+    _conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    _conn.execute("PRAGMA foreign_keys = ON")
+    _conn.executescript(SCHEMA)
+    version = _conn.execute("PRAGMA user_version").fetchone()[0]
+    if version < SCHEMA_VERSION:
+        _conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    if new and Path(path) == DB_FILE:
+        _import_legacy_files()
+    return _conn
 
 
-_data: dict[str, dict] = _load()
+def close_db() -> None:
+    global _conn
+    if _conn is not None:
+        _conn.close()
+        _conn = None
 
 
-def save() -> None:
-    _write(_data)
+def _db() -> sqlite3.Connection:
+    return _conn if _conn is not None else open_db()
 
 
-def _migrate_welcome(guild: dict) -> None:
-    """舊版只有歡迎詞（"welcome"）：搬到「加入」事件，保留原本的文字，Embed 先關閉（行為跟以前一樣）。"""
-    old = guild.pop("welcome", None)
-    if old is None:
+class _tx:
+    """with _tx() as db: ...  —— 一筆交易，中途出錯就整筆還原。"""
+
+    def __enter__(self) -> sqlite3.Connection:
+        self.db = _db()
+        self.db.execute("BEGIN IMMEDIATE")
+        return self.db
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.db.execute("ROLLBACK" if exc_type else "COMMIT")
+
+
+# ---------- 從舊版 JSON 匯入 ----------
+
+def _welcome_to_join(old: dict) -> dict:
+    """更舊版只有歡迎詞：變成「加入」事件，保留原本的文字，Embed 先關閉（行為跟以前一樣）。"""
+    join = member_events.default_config("join")
+    join.update(enabled=bool(old.get("enabled")), channel_id=old.get("channel_id"),
+                content=old.get("message") or join["content"], embed_enabled=False)
+    return join
+
+
+def import_json(data: dict[str, dict]) -> None:
+    """把舊版 settings.json 的內容（以伺服器 ID 為 key 的 dict）寫進資料庫。"""
+    with _tx() as db:
+        for gid, guild in data.items():
+            gid = int(gid)
+            events = dict(guild.get("events", {}))
+            if "welcome" in guild and "join" not in events:
+                events["join"] = _welcome_to_join(guild["welcome"])
+            for event, cfg in events.items():
+                if event in member_events.DEFAULTS:
+                    _put_event(db, gid, event, cfg)
+            if (echo := guild.get("echo")) is not None:
+                _put_echo(db, gid, echo.get("emoji", ""), echo.get("channel_ids", []), echo.get("enabled", True))
+            db.executemany("INSERT OR IGNORE INTO disabled_commands VALUES (?, ?)",
+                           [(gid, c) for c in guild.get("disabled_commands", [])])
+            db.executemany("INSERT OR REPLACE INTO guild_features VALUES (?, ?, ?)",
+                           [(gid, k, int(bool(v))) for k, v in guild.get("features", {}).items()])
+            if "volume" in guild.get("music", {}):
+                db.execute("INSERT OR REPLACE INTO guild_music VALUES (?, ?)", (gid, int(guild["music"]["volume"])))
+
+
+def _import_legacy_files() -> None:
+    for path in _LEGACY_FILES:
+        if not path.exists():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as e:
+            log.error("讀取舊設定 %s 失敗：%s（沒有匯入，原檔保留）", path, e)
+            return
+        if path.stem == "welcome":
+            data = {gid: {"welcome": cfg} for gid, cfg in data.items()}
+        import_json(data)
+        backup = path.with_name(path.name + ".imported")
+        path.replace(backup)
+        log.info("已把 %s 的設定（%d 個伺服器）匯入 %s，原檔改名為 %s", path.name, len(data), DB_FILE.name, backup.name)
         return
-    events = guild.setdefault("events", {})
-    if "join" not in events:
-        join = member_events.default_config("join")
-        join.update(enabled=bool(old.get("enabled")), channel_id=old.get("channel_id"),
-                    content=old.get("message") or join["content"], embed_enabled=False)
-        events["join"] = join
+
+
+# ---------- 成員異動訊息 ----------
+
+def _put_event(db: sqlite3.Connection, guild_id: int, event: str, cfg: dict) -> None:
+    cfg = member_events.normalize(event, cfg)
+    db.execute("INSERT OR REPLACE INTO guild_events VALUES (?, ?, ?)",
+               (guild_id, event, json.dumps(cfg, ensure_ascii=False)))
 
 
 def get_event(guild_id: int, event: str) -> dict:
     """某個伺服器某個事件的設定（沒設定過就回傳預設值，enabled=False）。"""
-    guild = _data.get(str(guild_id), {})
-    if "welcome" in guild:
-        _migrate_welcome(guild)
-        save()
-    return member_events.normalize(event, guild.get("events", {}).get(event))
+    row = _db().execute("SELECT config FROM guild_events WHERE guild_id = ? AND event = ?",
+                        (guild_id, event)).fetchone()
+    return member_events.normalize(event, json.loads(row[0]) if row else None)
 
 
 def set_event(guild_id: int, event: str, cfg: dict) -> None:
-    guild = _data.setdefault(str(guild_id), {})
-    _migrate_welcome(guild)
-    guild.setdefault("events", {})[event] = member_events.normalize(event, cfg)
-    save()
+    with _tx() as db:
+        _put_event(db, guild_id, event, cfg)
 
 
 def get_welcome(guild_id: int) -> dict | None:
@@ -121,41 +204,65 @@ def set_welcome(guild_id: int, *, channel_id: int | None = None, message: str | 
     return get_welcome(guild_id)
 
 
+# ---------- 反應複誦 ----------
+
+def _put_echo(db: sqlite3.Connection, guild_id: int, emoji: str, channel_ids, enabled: bool) -> None:
+    db.execute("INSERT OR REPLACE INTO guild_echo VALUES (?, ?, ?)", (guild_id, int(bool(enabled)), emoji))
+    db.execute("DELETE FROM echo_channels WHERE guild_id = ?", (guild_id,))
+    db.executemany("INSERT OR IGNORE INTO echo_channels VALUES (?, ?)", [(guild_id, int(c)) for c in channel_ids])
+
+
 def get_echo(guild_id: int) -> dict | None:
     """回傳這個伺服器的複誦設定；沒設定過則回傳 None（代表使用 .env 預設值）。"""
-    return _data.get(str(guild_id), {}).get("echo")
-
-
-def get_disabled_commands(guild_id: int) -> set[str]:
-    """這個伺服器停用的斜線指令名稱（最上層指令，例如 "歡迎"）。"""
-    return set(_data.get(str(guild_id), {}).get("disabled_commands", []))
-
-
-def set_disabled_commands(guild_id: int, names: set[str]) -> None:
-    _data.setdefault(str(guild_id), {})["disabled_commands"] = sorted(names)
-    save()
-
-
-def get_feature(guild_id: int, feature: str) -> bool:
-    """功能總開關（網頁後台「總覽」頁切換）。沒設定過 = 開啟。"""
-    return bool(_data.get(str(guild_id), {}).get("features", {}).get(feature, True))
-
-
-def set_feature(guild_id: int, feature: str, enabled: bool) -> None:
-    _data.setdefault(str(guild_id), {}).setdefault("features", {})[feature] = enabled
-    save()
-
-
-def get_music_volume(guild_id: int, default: int) -> int:
-    """這個伺服器上次設定的音量（%）；沒設定過就用 default。"""
-    return int(_data.get(str(guild_id), {}).get("music", {}).get("volume", default))
-
-
-def set_music_volume(guild_id: int, percent: int) -> None:
-    _data.setdefault(str(guild_id), {}).setdefault("music", {})["volume"] = int(percent)
-    save()
+    db = _db()
+    row = db.execute("SELECT enabled, emoji FROM guild_echo WHERE guild_id = ?", (guild_id,)).fetchone()
+    if row is None:
+        return None
+    channels = [c for (c,) in db.execute(
+        "SELECT channel_id FROM echo_channels WHERE guild_id = ? ORDER BY channel_id", (guild_id,))]
+    return {"enabled": bool(row[0]), "emoji": row[1], "channel_ids": channels}
 
 
 def set_echo(guild_id: int, *, emoji: str, channel_ids: list[int], enabled: bool = True) -> None:
-    _data.setdefault(str(guild_id), {})["echo"] = {"enabled": enabled, "emoji": emoji, "channel_ids": channel_ids}
-    save()
+    with _tx() as db:
+        _put_echo(db, guild_id, emoji, channel_ids, enabled)
+
+
+# ---------- 斜線指令開關 ----------
+
+def get_disabled_commands(guild_id: int) -> set[str]:
+    """這個伺服器停用的斜線指令名稱（最上層指令，例如 "歡迎"）。"""
+    return {c for (c,) in _db().execute("SELECT command FROM disabled_commands WHERE guild_id = ?", (guild_id,))}
+
+
+def set_disabled_commands(guild_id: int, names: set[str]) -> None:
+    with _tx() as db:
+        db.execute("DELETE FROM disabled_commands WHERE guild_id = ?", (guild_id,))
+        db.executemany("INSERT INTO disabled_commands VALUES (?, ?)", [(guild_id, n) for n in sorted(names)])
+
+
+# ---------- 功能總開關 ----------
+
+def get_feature(guild_id: int, feature: str) -> bool:
+    """功能總開關（網頁後台「總覽」頁切換）。沒設定過 = 開啟。"""
+    row = _db().execute("SELECT enabled FROM guild_features WHERE guild_id = ? AND feature = ?",
+                        (guild_id, feature)).fetchone()
+    return True if row is None else bool(row[0])
+
+
+def set_feature(guild_id: int, feature: str, enabled: bool) -> None:
+    with _tx() as db:
+        db.execute("INSERT OR REPLACE INTO guild_features VALUES (?, ?, ?)", (guild_id, feature, int(bool(enabled))))
+
+
+# ---------- 音樂 ----------
+
+def get_music_volume(guild_id: int, default: int) -> int:
+    """這個伺服器上次設定的音量（%）；沒設定過就用 default。"""
+    row = _db().execute("SELECT volume FROM guild_music WHERE guild_id = ?", (guild_id,)).fetchone()
+    return default if row is None else int(row[0])
+
+
+def set_music_volume(guild_id: int, percent: int) -> None:
+    with _tx() as db:
+        db.execute("INSERT OR REPLACE INTO guild_music VALUES (?, ?)", (guild_id, int(percent)))
