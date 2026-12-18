@@ -237,6 +237,11 @@ Embed 卡片請到網頁後台編輯。
 | 一般文字 | 用關鍵字搜尋 YouTube；`搜尋平台` 選 Bilibili 就改搜尋 Bilibili |
 
 - 播放清單一次最多加入 500 首，佇列上限也是 500 首。
+- **播放清單**：
+  - YouTube 貼「清單裡某部影片」的網址（`watch?v=…&list=…`）會加入整個清單，從那首開始播，前面的歌接在最後。
+  - YouTube 自動產生的合輯（Mix，`list=RD…`）只取前 50 首。
+  - Spotify 播放清單 / 專輯預設最多讀前 100 首；要讀完整清單，到 [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) 建立應用程式，
+    把金鑰填進 `.env` 的 `SPOTIFY_CLIENT_ID`、`SPOTIFY_CLIENT_SECRET`（Spotify 官方編輯的清單 API 不開放，仍然只有前 100 首）。
 - 第一個搜尋結果播不了（例如有年齡限制）時，會自動改播下一個結果。
 - 每首歌開始時會發一則「正在播放」訊息，下面有 **暫停／繼續、跳過、循環、停止、佇列** 按鈕。
 - 只有和 Bot 在**同一個語音頻道**的人才能操作。
@@ -374,6 +379,7 @@ Embed 卡片請到網頁後台編輯。
 | `WEB_HOST` / `WEB_PORT` | 網頁後台監聽的位址 / 連接埠 | `127.0.0.1` / `8080` |
 | `FFMPEG_PATH` | 音樂：`ffmpeg.exe` 的完整路徑；留空 = 自動尋找（PATH、winget 安裝位置） | 空 |
 | `YTDLP_COOKIES` | 音樂：YouTube 的 `cookies.txt` 路徑，播放年齡限制影片才需要 | 空 |
+| `SPOTIFY_CLIENT_ID`、`SPOTIFY_CLIENT_SECRET` | 音樂：Spotify 應用程式金鑰，讀取超過 100 首的播放清單才需要 | 空 |
 
 - `TARGET_EMOJI`、`ALLOWED_CHANNEL_IDS` 只是**預設值**；在網頁後台儲存過某個伺服器的反應複誦設定後，那個伺服器就改用網頁上的設定。
 - 頻道 ID：Discord 設定 → 進階 → 開啟「開發者模式」，再對頻道按右鍵 →「複製頻道 ID」。

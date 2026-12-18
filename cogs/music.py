@@ -549,10 +549,21 @@ class Music(commands.Cog):
         if added == 0:
             raise MusicError(f"佇列已經有 {QUEUE_LIMIT} 首了。")
         if playlist:
-            embed = discord.Embed(color=COLOR, title="📥 已加入播放清單",
-                                  description=f"**{discord.utils.escape_markdown(playlist)}**\n共 {added} 首"
-                                              + (f"（超過上限，只加入前 {added} 首）" if added < len(tracks) else ""))
-            summary = f"已加入播放清單「{playlist}」，共 {added} 首"
+            note = getattr(tracks, "note", None)
+            lines = [f"**{discord.utils.escape_markdown(playlist)}**",
+                     f"共 {added} 首" + (f"（佇列快滿了，只加入前 {added} 首）" if added < len(tracks) else "")]
+            if note:
+                lines.append(f"-# {note}")
+            embed = discord.Embed(color=COLOR, title=("⏭️ 播放清單已插隊" if front and playing else "📥 已加入播放清單"),
+                                  description="\n".join(lines))
+            first = tracks[0]
+            embed.add_field(name="第一首" if playing else "即將播放", value=track_line(first), inline=False)
+            total = sum(t.duration or 0 for t in tracks[:added])
+            if total:
+                embed.add_field(name="總長度", value=ms.format_duration(total))
+            if first.thumbnail:
+                embed.set_thumbnail(url=first.thumbnail)
+            summary = f"已加入播放清單「{playlist}」，共 {added} 首" + (f"（{note}）" if note else "")
         else:
             track = tracks[0]
             title = ("⏭️ 已插隊到下一首" if front else "📥 已加入佇列") if playing else "🎶 即將播放"

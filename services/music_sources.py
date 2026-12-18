@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
+from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
 import yt_dlp
@@ -29,16 +30,24 @@ from core import config
 log = logging.getLogger("dcbot")
 
 MAX_TRACKS = 500          # 一次最多加入幾首（播放清單）
+MIX_LIMIT = 50            # YouTube 合輯（Mix）是自動產生、幾乎無限長的清單，只取前面這幾首
+SPOTIFY_EMBED_LIMIT = 100 # 沒有 Spotify API 金鑰時，嵌入頁最多只給這麼多首
 SEARCH_CANDIDATES = 5     # 關鍵字搜尋時取前幾個結果備用（第一個播不了就換下一個）
 
 SPOTIFY_RE = re.compile(
     r"(?:https?://open\.spotify\.com/(?:intl-[\w-]+/)?|spotify:)(track|album|playlist|artist)[/:]([A-Za-z0-9]+)")
 SPOTIFY_SHORT_RE = re.compile(r"https?://(?:spotify\.link|spoti\.fi)/\S+")
 URL_RE = re.compile(r"https?://\S+")
+YOUTUBE_RE = re.compile(r"https?://(?:(?:www|m|music)\.)?(?:youtube\.com|youtu\.be)/", re.I)
 BILIBILI_RE = re.compile(r"https?://(?:[\w-]+\.)?(?:bilibili\.com|b23\.tv)/", re.I)
 
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
+
+
+class TrackList(list):
+    """resolve() 回傳的歌曲列表；note 是要附在「已加入播放清單」訊息裡的提醒（例如只讀到前 100 首）。"""
+    note: str | None = None
 
 
 class SourceError(Exception):
@@ -168,16 +177,54 @@ def _thumbnail(info: dict) -> str | None:
     return thumbs[-1].get("url") if thumbs else None
 
 
+def youtube_playlist(url: str) -> tuple[str, str | None] | None:
+    """YouTube 網址裡有 list= 參數 → (播放清單網址, 目前影片 ID)；沒有就回傳 None。"""
+    m = YOUTUBE_RE.match(url)
+    if not m:
+        return None
+    query = parse_qs(urlsplit(url).query)
+    list_id = (query.get("list") or [""])[0]
+    if not list_id:
+        return None
+    host = "music.youtube.com" if "music.youtube.com" in url else "www.youtube.com"
+    if list_id.startswith(("RD", "UL")):  # YouTube 自動產生的合輯（Mix）要從影片網址才讀得到
+        video = (query.get("v") or [""])[0]
+        if not video:
+            return None
+        return f"https://{host}/watch?v={video}&list={list_id}", video
+    return f"https://{host}/playlist?list={list_id}", (query.get("v") or [None])[0]
+
+
 async def resolve_url(url: str) -> tuple[str | None, list[Track]]:
-    """YouTube / Bilibili / 其他 yt-dlp 支援的網址 → (播放清單名稱或 None, 歌曲)。"""
+    """YouTube / Bilibili / 其他 yt-dlp 支援的網址 → (播放清單名稱或 None, 歌曲)。
+
+    YouTube 的「播放清單中的影片」網址（watch?v=…&list=…）會加入整個清單，從那首開始播，
+    前面的歌接在最後面。
+    """
+    start_video = None
+    extra = {}
+    if pl := youtube_playlist(url):
+        url, start_video = pl
+        extra["noplaylist"] = False
     try:
-        info = await asyncio.to_thread(_extract, url, extract_flat="in_playlist")
+        info = await asyncio.to_thread(_extract, url, extract_flat="in_playlist", **extra)
     except yt_dlp.utils.DownloadError as e:
         raise SourceError(_clean_error(e)) from None
     if info.get("_type") == "playlist" or "entries" in info:
-        tracks = []
-        for entry in list(info.get("entries") or [])[:MAX_TRACKS]:
-            if not entry or not (entry_url := _entry_url(entry)):
+        entries = [x for x in (info.get("entries") or []) if x]
+        is_mix = "list=RD" in url or "list=UL" in url
+        if is_mix:
+            entries = entries[:MIX_LIMIT]
+        elif start_video:
+            pos = next((i for i, x in enumerate(entries) if x.get("id") == start_video), 0)
+            entries = entries[pos:] + entries[:pos]
+        tracks = TrackList()
+        if len(entries) > MAX_TRACKS:
+            tracks.note = f"清單有 {len(entries)} 首，只讀取前 {MAX_TRACKS} 首"
+        elif is_mix:
+            tracks.note = f"YouTube 合輯是自動產生的，只取前 {MIX_LIMIT} 首"
+        for entry in entries[:MAX_TRACKS]:
+            if not (entry_url := _entry_url(entry)):
                 continue
             title = entry.get("title") or entry_url
             if title in ("[Deleted video]", "[Private video]"):
@@ -307,6 +354,56 @@ async def _spotify_entity(session: aiohttp.ClientSession, kind: str, sid: str) -
         raise SourceError("讀不懂這個 Spotify 頁面（Spotify 可能改版了）。") from None
 
 
+_spotify_token: tuple[str, float] | None = None  # (token, 到期時間)
+
+
+async def _spotify_api_token(session: aiohttp.ClientSession) -> str | None:
+    """用 .env 的 Spotify 應用程式金鑰換取 API token（Client Credentials）；沒設定或失敗就回傳 None。"""
+    global _spotify_token
+    if not (config.SPOTIFY_CLIENT_ID and config.SPOTIFY_CLIENT_SECRET):
+        return None
+    if _spotify_token and _spotify_token[1] > time.time() + 60:
+        return _spotify_token[0]
+    auth = aiohttp.BasicAuth(config.SPOTIFY_CLIENT_ID, config.SPOTIFY_CLIENT_SECRET)
+    async with session.post("https://accounts.spotify.com/api/token", data={"grant_type": "client_credentials"},
+                            auth=auth) as resp:
+        if resp.status != 200:
+            log.warning("Spotify API 金鑰驗證失敗（HTTP %s），請確認 .env 的 SPOTIFY_CLIENT_ID / SECRET", resp.status)
+            return None
+        data = await resp.json()
+    _spotify_token = (data["access_token"], time.time() + data.get("expires_in", 3600))
+    return _spotify_token[0]
+
+
+async def _spotify_api_tracks(session: aiohttp.ClientSession, kind: str, sid: str) -> tuple[str, list[dict]] | None:
+    """用 Spotify Web API 讀完整的播放清單 / 專輯（可超過 100 首）。讀不到（例如 Spotify 官方編輯的清單）回傳 None。"""
+    token = await _spotify_api_token(session)
+    if not token:
+        return None
+    headers = {"Authorization": f"Bearer {token}"}
+    async with session.get(f"https://api.spotify.com/v1/{kind}s/{sid}", headers=headers,
+                           params={"fields": "name"} if kind == "playlist" else None) as resp:
+        if resp.status != 200:
+            log.info("Spotify API 讀不到 %s/%s（HTTP %s），改用嵌入頁", kind, sid, resp.status)
+            return None
+        name = (await resp.json()).get("name") or "Spotify"
+    items: list[dict] = []
+    url = f"https://api.spotify.com/v1/{kind}s/{sid}/tracks"
+    params = {"limit": 100 if kind == "playlist" else 50}
+    while url and len(items) < MAX_TRACKS:
+        async with session.get(url, headers=headers, params=params) as resp:
+            if resp.status != 200:
+                break
+            page = await resp.json()
+        for item in page.get("items") or []:
+            track = item.get("track", item) if kind == "playlist" else item
+            if track and track.get("name") and track.get("type", "track") == "track":
+                items.append({"title": track["name"], "uri": track.get("uri"), "duration": track.get("duration_ms"),
+                              "subtitle": ", ".join(a.get("name", "") for a in track.get("artists") or [])})
+        url, params = page.get("next"), None
+    return (name, items) if items else None
+
+
 async def resolve_spotify(text: str) -> tuple[str | None, list[Track]]:
     timeout = aiohttp.ClientTimeout(total=15)
     async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": USER_AGENT}) as session:
@@ -317,7 +414,8 @@ async def resolve_spotify(text: str) -> tuple[str | None, list[Track]]:
         if not m:
             raise SourceError("看不懂這個 Spotify 連結（支援歌曲、專輯、播放清單、藝人）。")
         kind, sid = m.groups()
-        entity = await _spotify_entity(session, kind, sid)
+        full = await _spotify_api_tracks(session, kind, sid) if kind in ("playlist", "album") else None
+        entity = None if full else await _spotify_entity(session, kind, sid)
 
     def make(title, artists, duration_ms, uri):
         track_id = (uri or "").rsplit(":", 1)[-1]
@@ -325,12 +423,21 @@ async def resolve_spotify(text: str) -> tuple[str | None, list[Track]]:
                      display_url=f"https://open.spotify.com/track/{track_id}" if track_id else None,
                      source="Spotify", duration=(duration_ms or 0) / 1000 or None)
 
+    if full:
+        name, items = full
+        tracks = TrackList(make(t["title"], t["subtitle"], t["duration"], t["uri"]) for t in items[:MAX_TRACKS])
+        if len(items) > MAX_TRACKS:
+            tracks.note = f"只讀取前 {MAX_TRACKS} 首"
+        return name, tracks
     if kind == "track":
         artists = ", ".join(a.get("name", "") for a in entity.get("artists") or [])
         return None, [make(entity.get("name") or entity.get("title"), artists, entity.get("duration"),
                            entity.get("uri"))]
-    tracks = [make(t.get("title"), t.get("subtitle"), t.get("duration"), t.get("uri"))
-              for t in (entity.get("trackList") or [])[:MAX_TRACKS] if t.get("title")]
+    tracks = TrackList(make(t.get("title"), t.get("subtitle"), t.get("duration"), t.get("uri"))
+                       for t in (entity.get("trackList") or [])[:MAX_TRACKS] if t.get("title"))
+    if kind in ("playlist", "album") and len(entity.get("trackList") or []) >= SPOTIFY_EMBED_LIMIT:
+        tracks.note = (f"Spotify 只提供前 {SPOTIFY_EMBED_LIMIT} 首"
+                       + ("" if config.SPOTIFY_CLIENT_ID else "（在 .env 設定 Spotify API 金鑰可讀取完整清單）"))
     if not tracks:
         raise SourceError("這個 Spotify 項目裡沒有歌曲。")
     return entity.get("name") or entity.get("title") or "Spotify", tracks
