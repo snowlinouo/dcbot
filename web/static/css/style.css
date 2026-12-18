@@ -27,6 +27,8 @@
 }
 * { box-sizing:border-box; }
 html, body { margin:0; }
+/* 永遠保留捲軸位置，避免頁面長短不同時版面左右跳動 */
+html { scrollbar-gutter:stable; }
 /* 字型：繁中優先；簡中、日文、韓文的字（例如歌名）用同系列的 Noto Sans 補上，避免混到系統字型。
    Google Fonts 依 unicode-range 分段，頁面上有用到的字才會下載。 */
 body { font-family:Roboto,"Noto Sans TC","Noto Sans SC","Noto Sans JP","Noto Sans KR","Microsoft JhengHei",sans-serif; background:var(--surface); color:var(--on-surface);
@@ -51,7 +53,8 @@ code { font-family:"Roboto Mono",Consolas,monospace; font-size:12px; }
 /* 頂部應用程式列 */
 /* 整個版面置中：頂端列的內容和下方版面對齊同一個寬度（--page-max） */
 :root { --page-max:1260px; }
-body:has(.two-col) { --page-max:1580px; }
+/* 有左側選單的管理頁一律用同一個寬度，切換頁面時選單和內容才不會跟著移動 */
+body:has(.drawer) { --page-max:1580px; }
 .topbar { position:sticky; top:0; z-index:10; height:64px; display:flex; align-items:center; justify-content:space-between;
           padding:0 max(16px, calc((100% - var(--page-max)) / 2 + 16px)) 0 max(20px, calc((100% - var(--page-max)) / 2 + 20px));
           background:var(--surface); }
